@@ -16,6 +16,40 @@ export function sendAttempt(previous, text, makeId = () => crypto.randomUUID()) 
   return previous?.text === text ? previous : { text, clientId: makeId() };
 }
 
+// Unsent and failed messages, keyed by contact ID, so that leaving a conversation loses nothing.
+const noDraft = { draft: '', attempt: null, sending: false, error: '' };
+
+export function draftFor(drafts, id) {
+  return drafts[id] ?? noDraft;
+}
+
+function change(drafts, id, values) {
+  return { ...drafts, [id]: { ...draftFor(drafts, id), ...values } };
+}
+
+export const editDraft = (drafts, id, draft) => change(drafts, id, { draft });
+
+export const startSend = (drafts, id, attempt) => change(drafts, id, { attempt, sending: true, error: '' });
+
+// A result is ignored when its contact was removed or a newer attempt replaced it.
+export function failSend(drafts, id, attempt, error) {
+  return drafts[id]?.attempt === attempt ? change(drafts, id, { sending: false, error }) : drafts;
+}
+
+export function finishSend(drafts, id, attempt) {
+  return drafts[id]?.attempt === attempt ? dropDraft(drafts, id) : drafts;
+}
+
+export function keepDrafts(drafts, ids) {
+  const entries = Object.entries(drafts);
+  const kept = entries.filter(([id]) => ids.includes(id));
+  return kept.length === entries.length ? drafts : Object.fromEntries(kept);
+}
+
+export function dropDraft(drafts, id) {
+  return keepDrafts(drafts, Object.keys(drafts).filter(other => other !== id));
+}
+
 // Form uploads send every line break as CRLF, and the server counts both characters.
 export function messageLength(text) {
   return text.trim().replace(/\r\n|\r|\n/g, '\r\n').length;

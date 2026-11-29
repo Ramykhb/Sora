@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Heading } from '../components/Shared.jsx';
 import Icon from '../components/Icon.jsx';
-import { MAX_MESSAGE, messageLength, pollWhileVisible, sendAttempt, sendMessage, statusLabel, unheardIncoming } from '../lib/messages.js';
+import { MAX_MESSAGE, draftFor, dropDraft, editDraft, failSend, finishSend, keepDrafts, messageLength, pollWhileVisible, sendAttempt, sendMessage, startSend, statusLabel, unheardIncoming } from '../lib/messages.js';
 import { useAuth } from '../providers/Auth.jsx';
 import { useDashboard } from '../providers/Dashboard.jsx';
 
@@ -92,30 +92,37 @@ function Thread({ name, messages }) {
   </>;
 }
 
-function Conversation({ contact, messages, onSent, onRenamed, onRemoved }) {
+function Conversation({ contact, messages, entry, setDrafts, onSent, onRenamed, onRemoved }) {
   const { api } = useAuth();
-  const [draft, setDraft] = useState('');
+  const { draft, sending, error } = entry;
   const [nickname, setNickname] = useState(null);
-  const attempt = useRef(null);
+  const [sentNotice, setSentNotice] = useState('');
+  const wasSending = useRef(sending);
   const heading = useRef(null);
   const composer = useRef(null);
-  const sending = useAction();
   const managing = useAction();
   const name = contactName(contact);
   const length = messageLength(draft);
   const tooLong = length > MAX_MESSAGE;
   useEffect(() => { heading.current.focus(); }, []);
-  function send(event) {
+  // A send can finish after the user has left this conversation and come back.
+  useEffect(() => {
+    if (wasSending.current && !sending && !error) setSentNotice('Message sent.');
+    wasSending.current = sending;
+  }, [sending, error]);
+  async function send(event) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || tooLong || sending.busy) return;
-    void sending.run(async () => {
-      attempt.current = sendAttempt(attempt.current, text);
-      const message = await sendMessage(api, contact.id, text, attempt.current.clientId);
-      attempt.current = null;
-      setDraft(''); onSent(message); composer.current?.focus();
-      return 'Message sent.';
-    });
+    if (!text || tooLong || sending) return;
+    setSentNotice('');
+    let attempt = entry.attempt;
+    try {
+      attempt = sendAttempt(attempt, text);
+      setDrafts(drafts => startSend(drafts, contact.id, attempt));
+      const message = await sendMessage(api, contact.id, text, attempt.clientId);
+      setDrafts(drafts => finishSend(drafts, contact.id, attempt));
+      onSent(message); composer.current?.focus();
+    } catch (failure) { setDrafts(drafts => failSend(drafts, contact.id, attempt, failure.message)); }
   }
   function rename(event) {
     event.preventDefault();
@@ -136,13 +143,14 @@ function Conversation({ contact, messages, onSent, onRenamed, onRemoved }) {
     <Feedback action={managing} />
     {messages ? <Thread name={name} messages={messages} /> : <div className="empty" role="status">Loading conversation…</div>}
     {messages?.length >= 100 && <p className="field-help">Showing the newest 100 messages.</p>}
-    <form className="form-stack" onSubmit={send}><label>Message<textarea dir="auto" value={draft} onChange={e => setDraft(e.target.value)} maxLength={MAX_MESSAGE} readOnly={sending.busy} aria-describedby="message-length" aria-invalid={tooLong || undefined} ref={composer} /></label>
-      <div className="composer-foot"><span id="message-length" className={tooLong ? 'too-long' : undefined}>{length} of {MAX_MESSAGE.toLocaleString('en')} characters{tooLong && '. Line breaks count twice; shorten the message to send it.'}</span><button className="button primary" disabled={sending.busy || !draft.trim() || tooLong}>{sending.busy ? 'Sending…' : 'Send message'}</button></div></form>
-    <Feedback action={sending} failure="Not sent. Your draft is kept; send again to retry. " />
+    <form className="form-stack" onSubmit={send}><label>Message<textarea dir="auto" value={draft} onChange={e => { setSentNotice(''); setDrafts(drafts => editDraft(drafts, contact.id, e.target.value)); }} maxLength={MAX_MESSAGE} readOnly={sending} aria-describedby="message-length" aria-invalid={tooLong || undefined} ref={composer} /></label>
+      <div className="composer-foot"><span id="message-length" className={tooLong ? 'too-long' : undefined}>{length} of {MAX_MESSAGE.toLocaleString('en')} characters{tooLong && '. Line breaks count twice; shorten the message to send it.'}</span><button className="button primary" disabled={sending || !draft.trim() || tooLong}>{sending ? 'Sending…' : 'Send message'}</button></div></form>
+    <Feedback action={{ notice: sentNotice, error }} failure="Not sent. Your draft is kept; send again to retry. " />
   </section>;
 }
 
-export default function Messages() {
+// The drafts live above this page so that they survive navigation within one signed-in account.
+export default function Messages({ drafts, setDrafts }) {
   const { api } = useAuth();
   const [contacts, setContacts] = useState(null);
   const [openId, setOpenId] = useState('');
@@ -167,6 +175,7 @@ export default function Messages() {
         const rows = await read('/contacts');
         if (disposed) return;
         setContacts(rows);
+        setDrafts(current => keepDrafts(current, rows.filter(row => row.status === 'accepted').map(row => row.id)));
         if (openId) {
           if (!rows.some(row => row.id === openId && row.status === 'accepted')) { close('That contact is no longer available, so the conversation was closed.'); return; }
           const messages = await read(`/contacts/${openId}/messages`);
@@ -184,7 +193,7 @@ export default function Messages() {
       } catch (error) { if (!disposed) setSyncError(error.message); }
     });
     return () => { disposed = true; controller.abort(); stop(); };
-  }, [api, openId, revision]);
+  }, [api, openId, revision, setDrafts]);
 
   function open(id) {
     if (id === openId) return;
@@ -205,6 +214,7 @@ export default function Messages() {
   }
   function removed(id) {
     drop(id);
+    setDrafts(current => dropDraft(current, id));
     // Another conversation may have been opened while the removal was pending.
     setOpenId(current => current === id ? '' : current);
     setThread(current => current?.contactId === id ? null : current);
@@ -227,7 +237,7 @@ export default function Messages() {
       </section>
       <RequestForm />
     </div>
-      {selected ? <Conversation key={selected.id} contact={selected} messages={thread?.contactId === selected.id ? thread.messages : null} onSent={sent} onRenamed={replace} onRemoved={removed} />
+      {selected ? <Conversation key={selected.id} contact={selected} messages={thread?.contactId === selected.id ? thread.messages : null} entry={draftFor(drafts, selected.id)} setDrafts={setDrafts} onSent={sent} onRenamed={replace} onRemoved={removed} />
         : <section className="panel empty"><strong>No conversation open</strong><p>Choose a contact to read and write messages.</p></section>}
     </div>
   </>;

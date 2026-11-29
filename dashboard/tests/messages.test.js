@@ -1,7 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
-import { messageLength, pollWhileVisible, sendAttempt, sendMessage, statusLabel, unheardIncoming } from '../src/lib/messages.js';
+import { draftFor, dropDraft, editDraft, failSend, finishSend, keepDrafts, messageLength, pollWhileVisible, sendAttempt, sendMessage, startSend, statusLabel, unheardIncoming } from '../src/lib/messages.js';
+
+const first = { text: 'Hello', clientId: 'id-1' };
+
+test('each contact has its own draft and send state', () => {
+  const drafts = editDraft({}, 'c1', 'Hello');
+  assert.deepEqual(draftFor(drafts, 'c1'), { draft: 'Hello', attempt: null, sending: false, error: '' });
+  assert.deepEqual(draftFor(drafts, 'c2'), { draft: '', attempt: null, sending: false, error: '' });
+  const both = editDraft(startSend(drafts, 'c1', first), 'c2', 'Other');
+  assert.equal(draftFor(both, 'c2').sending, false);
+  assert.equal(draftFor(failSend(both, 'c1', first, 'offline'), 'c2').error, '');
+});
+
+test('a pending send is remembered, and a failed one keeps its text, client ID and error', () => {
+  const pending = startSend(editDraft({}, 'c1', 'Hello'), 'c1', first);
+  assert.deepEqual(draftFor(pending, 'c1'), { draft: 'Hello', attempt: first, sending: true, error: '' });
+  const failed = failSend(pending, 'c1', first, 'offline');
+  assert.deepEqual(draftFor(failed, 'c1'), { draft: 'Hello', attempt: first, sending: false, error: 'offline' });
+  assert.equal(sendAttempt(draftFor(failed, 'c1').attempt, 'Hello').clientId, 'id-1');
+  assert.equal(draftFor(startSend(failed, 'c1', first), 'c1').error, '');
+});
+
+test('a successful send removes only that contact\'s entry', () => {
+  const drafts = startSend(editDraft(editDraft({}, 'c1', 'Hello'), 'c2', 'Other'), 'c1', first);
+  assert.deepEqual(Object.keys(finishSend(drafts, 'c1', first)), ['c2']);
+});
+
+test('a late result does not bring back a removed contact or touch a newer attempt', () => {
+  const pending = startSend(editDraft({}, 'c1', 'Hello'), 'c1', first);
+  const removed = dropDraft(pending, 'c1');
+  assert.deepEqual(removed, {});
+  assert.equal(failSend(removed, 'c1', first, 'offline'), removed);
+  assert.equal(finishSend(removed, 'c1', first), removed);
+  const newer = startSend(pending, 'c1', { text: 'Newer', clientId: 'id-2' });
+  assert.equal(failSend(newer, 'c1', first, 'offline'), newer);
+  assert.equal(finishSend(newer, 'c1', first), newer);
+});
+
+test('entries for contacts that are gone are dropped, otherwise nothing changes', () => {
+  const drafts = editDraft(editDraft({}, 'c1', 'Hello'), 'c2', 'Other');
+  assert.deepEqual(Object.keys(keepDrafts(drafts, ['c2', 'c3'])), ['c2']);
+  assert.equal(keepDrafts(drafts, ['c1', 'c2']), drafts);
+});
 
 test('a message is sent until heard, and a reply outranks being heard', () => {
   assert.equal(statusLabel({ heard_at: null, replied_at: null }), 'Sent');
