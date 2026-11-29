@@ -59,8 +59,11 @@ export class MessageFlow {
   private generation = 0;
   private timerToken = 0;
   private timer: (() => void) | null = null;
-  // A safety warning is playing: steps are kept, and run once it ends.
-  private held = false;
+  // A safety warning is playing: steps are kept, and run once it ends. Ending the flow
+  // does not end the warning, so nothing new is said over it.
+  private warning: object | null = null;
+  // The question whose line Sora finished saying.
+  private spoken: Step | null = null;
   private inbox: Inbox | null = null;
   private announced = new Set<string>();
   private heard = new Set<string>();
@@ -71,7 +74,7 @@ export class MessageFlow {
 
   offer(inbox: Inbox) {
     this.inbox = inbox;
-    if (this.step || !this.driver.canSpeak()) return;
+    if (this.step || this.warning || !this.driver.canSpeak()) return;
     this.queue = [
       ...this.groups(inbox, message => !this.isHeard(message))
         .filter(group => group.messages.some(message => !this.announced.has(message.id)))
@@ -93,11 +96,15 @@ export class MessageFlow {
       // The speaker heard through the microphone must not reach the assistant.
       if (!command && echoes(text, step.group)) return true;
     }
+    // While the reply question is still being said, words of the message are its echo,
+    // even when they sound like an answer or a command.
+    if (step?.kind === 'ask' && step.question.kind === 'askReply' && this.spoken !== step && !command && echoes(text, step.question.group)) return true;
     if (this.query(text) || this.composeRequest(text)) return true;
     if (!step) return this.contactName(text);
     if (step.kind === 'ask') {
       const answer = yesNo(text);
-      if (answer) { this.answer(step.question, answer === 'yes'); return true; }
+      // During a warning the question may not have been heard; it is asked again afterwards.
+      if (answer) { if (!this.warning) this.answer(step.question, answer === 'yes'); return true; }
       if (command === 'repeat-answer') { this.repeat(step.question); return true; }
       // A late echo of the message just read.
       if (step.question.kind === 'askReply' && !command && echoes(text, step.question.group)) return true;
@@ -108,20 +115,20 @@ export class MessageFlow {
   }
 
   extend() {
-    if (this.timer && !this.held) this.startTimer(this.timer);
+    if (this.timer && !this.warning) this.startTimer(this.timer);
   }
 
   interrupt(finished: Promise<void>) {
-    const step = this.step;
-    if (!step) return;
-    this.step = this.resumable(step);
+    const warning = {};
+    this.warning = warning;
+    this.generation++;
     this.timer = null;
-    this.held = true;
-    const generation = ++this.generation;
+    if (this.step) this.step = this.resumable(this.step);
     const resume = () => {
-      if (generation !== this.generation) return;
-      this.held = false;
-      this.execute();
+      // A later warning replaced this one.
+      if (this.warning !== warning) return;
+      this.warning = null;
+      try { this.execute(); } catch { this.end(); }
     };
     void Promise.resolve(finished).then(resume, resume);
   }
@@ -130,6 +137,7 @@ export class MessageFlow {
 
   reset() {
     this.end();
+    this.warning = null;
     this.announced.clear();
     this.heard.clear();
     this.inbox = null;
@@ -152,25 +160,31 @@ export class MessageFlow {
     this.step = null;
     this.queue = [];
     this.timer = null;
-    this.held = false;
   }
 
   private run(step: Step) {
     this.step = step;
     this.timer = null;
-    if (!this.held) this.execute();
+    if (!this.warning) this.execute();
   }
 
   private execute() {
     const step = this.step;
     if (!step) return;
     const generation = ++this.generation;
-    const current = () => generation === this.generation;
+    // A continuation that throws ends the flow rather than leaving it active.
+    const proceed = (next: () => void) => {
+      if (generation !== this.generation) return;
+      try { next(); } catch { this.end(); }
+    };
     switch (step.kind) {
       case 'ask': {
         const [key, values] = this.questionLine(step.question);
         // The timer starts when Sora stops speaking, also when the user cut it off.
-        void this.line(key, values).then(() => { if (current()) this.startTimer(() => this.unanswered(step)); });
+        void this.line(key, values).then(completed => proceed(() => {
+          if (completed) this.spoken = step;
+          this.startTimer(() => this.unanswered(step));
+        }));
         return;
       }
       case 'read': {
@@ -179,8 +193,7 @@ export class MessageFlow {
         const spoken = message.text.trim()
           ? this.speak(message.text, speechTag(message.language), true)
           : this.line('noText');
-        void spoken.then(completed => {
-          if (!current()) return;
+        void spoken.then(completed => proceed(() => {
           if (!completed) {
             this.step = { kind: 'paused', group, index };
             this.startTimer(() => this.run(ask(this.reoffer(group, index))));
@@ -188,15 +201,15 @@ export class MessageFlow {
           }
           this.markHeard(message);
           this.run(index + 1 < group.messages.length ? { kind: 'read', group, index: index + 1 } : ask({ kind: 'askReply', group }));
-        });
+        }));
         return;
       }
       case 'tell':
-        void this.line(step.key, step.values).then(() => { if (current()) step.then(); });
+        void this.line(step.key, step.values).then(() => proceed(step.then));
         return;
       case 'work':
         step.result ??= step.task();
-        void step.result.then(next => { if (current()) next(); });
+        void step.result.then(proceed);
         return;
       case 'reply': this.reply(step.contact); return;
       case 'compose': this.compose(step.contact); return;
@@ -208,11 +221,11 @@ export class MessageFlow {
     const generation = this.generation, token = ++this.timerToken;
     this.timer = fire;
     let waiting: Promise<void>;
-    try { waiting = this.driver.wait(ANSWER_MS); } catch { return; }
+    try { waiting = this.driver.wait(ANSWER_MS); } catch { this.timer = null; return; }
     void waiting.then(() => {
       if (generation !== this.generation || token !== this.timerToken) return;
       this.timer = null;
-      fire();
+      try { fire(); } catch { this.end(); }
     }, () => {});
   }
 

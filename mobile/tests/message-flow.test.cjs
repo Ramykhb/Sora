@@ -262,6 +262,69 @@ test('an echo of the message being read is consumed and never reaches the assist
   assert.equal(h.flow.active, true);
 });
 
+test('an echo of a short message while the reply question is spoken is not an answer or a command', async () => {
+  for (const text of ['OK!', 'yes', 'oui', 'تمام']) {
+    const h = setup();
+    h.flow.offer(inboxOf([sam], [message('m1', 'sam', text, 1)]));
+    await h.hear('yes');
+    await h.done();
+    assert.equal(h.last(), 'Do you want to reply?');
+    await h.hear(text);
+    assert.deepEqual(h.replies, [], text);
+    assert.equal(h.flow.active, true, text);
+    // Once the question has been heard to the end, the same words are an answer.
+    await h.done();
+    await h.hear(text);
+    assert.deepEqual(h.replies, ['sam'], text);
+  }
+  const h = setup();
+  h.flow.offer(inboxOf([sam, zoe], [message('m1', 'sam', 'Message Zoé', 1)]));
+  await h.hear('yes');
+  await h.done();
+  await h.hear('Message Zoé');
+  assert.deepEqual(h.composed, []);
+  assert.equal(h.flow.active, true);
+  // A question cut off by the echo is not finished either; it is asked again.
+  await h.done(false);
+  await h.hear('Message Zoé');
+  assert.deepEqual(h.composed, []);
+  assert.deepEqual(h.replies, []);
+});
+
+test('a genuine answer while the reply question is still spoken is taken', async () => {
+  const h = setup();
+  h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'See you soon', 1)]));
+  await h.hear('yes');
+  await h.done();
+  await h.hear('yes');
+  assert.deepEqual(h.replies, ['sam']);
+});
+
+test('a continuation that throws ends the flow', async () => {
+  const broken = setup({ inbox: null });
+  await broken.hear('Send a message to Sam');
+  assert.equal(broken.flow.active, false);
+
+  const h = setup();
+  h.flow.offer(inboxOf([sam]));
+  h.flow.compose = () => { throw new Error('recorder missing'); };
+  await h.hear('Send a message to Sam');
+  assert.equal(h.flow.active, false);
+});
+
+test('a timer that cannot start is not restarted by extend', async () => {
+  let waits = 0;
+  const flow = new MessageFlow({
+    language: () => 'en', canSpeak: () => true, say: () => Promise.resolve(true),
+    wait: () => { waits++; throw new Error('no timers'); },
+  });
+  flow.offer(inboxOf([sam], [message('m1', 'sam', 'Hi', 1)]));
+  await flush();
+  assert.equal(waits, 1);
+  flow.extend();
+  assert.equal(waits, 1);
+});
+
 test('a warning during a question waits for it to end, then asks again', async () => {
   const h = setup();
   h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'Hi', 1)]));
@@ -277,7 +340,7 @@ test('a warning during a question waits for it to end, then asks again', async (
   assert.equal(h.last(), 'Hi');
 });
 
-test('an answer given during a warning is acted on once the warning ends', async () => {
+test('an answer given during a warning is consumed, and the question is asked again once it ends', async () => {
   const h = setup();
   h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'Hi', 1)]));
   let end;
@@ -287,7 +350,66 @@ test('an answer given during a warning is acted on once the warning ends', async
   assert.equal(h.spoken.length, 1, 'nothing is said over the warning');
   end();
   await flush();
+  assert.deepEqual(h.lines(), [announceOne('Sam Haddad'), announceOne('Sam Haddad')]);
+  await h.hear('yes');
   assert.equal(h.last(), 'Hi');
+});
+
+test('consent given during a warning is not taken: the request is asked again', async () => {
+  const request = person('req', 'Rami Khoury', { status: 'pending', incoming: true });
+  const h = setup();
+  h.flow.offer(inboxOf([sam], [], [request]));
+  let end;
+  h.flow.interrupt(new Promise(resolve => { end = resolve; }));
+  await h.hear('yes');
+  await h.hear('no');
+  end();
+  await flush();
+  assert.deepEqual(h.accepted, []);
+  assert.deepEqual(h.declined, []);
+  assert.equal(h.spoken.length, 2);
+  assert.match(h.last(), /^Rami Khoury, req@example.com, wants to message you/);
+});
+
+test('a warning that starts while idle holds announcements until it ends', async () => {
+  const h = setup();
+  const inbox = inboxOf([sam], [message('m1', 'sam', 'Hi', 1)]);
+  let end;
+  h.flow.interrupt(new Promise(resolve => { end = resolve; }));
+  h.flow.offer(inbox);
+  assert.equal(h.flow.active, false);
+  assert.equal(h.spoken.length, 0);
+  end();
+  await flush();
+  h.flow.offer(inbox);
+  assert.equal(h.last(), announceOne('Sam Haddad'), 'the message was not used up during the warning');
+});
+
+test('a question that ends the flow during a warning does not let a new announcement through', async () => {
+  const h = setup();
+  h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'Hi', 1)]));
+  let end;
+  h.flow.interrupt(new Promise(resolve => { end = resolve; }));
+  await h.hear('what is in front of me', false);
+  assert.equal(h.flow.active, false);
+  const later = inboxOf([sam, zoe], [message('m1', 'sam', 'Hi', 1), message('z1', 'zoe', 'Salut', 2)]);
+  h.flow.offer(later);
+  assert.equal(h.spoken.length, 1);
+  end();
+  await flush();
+  h.flow.offer(later);
+  assert.equal(h.last(), announceOne('Zoé'));
+});
+
+test('asking for messages during a warning is answered once it ends', async () => {
+  const h = setup({ inbox: inboxOf([sam]) });
+  let end;
+  h.flow.interrupt(new Promise(resolve => { end = resolve; }));
+  await h.hear('Read my messages');
+  assert.equal(h.spoken.length, 0);
+  end();
+  await flush();
+  assert.equal(h.last(), 'You have no new messages.');
 });
 
 test('a warning during reading leaves the message unread and announces it again', async () => {
