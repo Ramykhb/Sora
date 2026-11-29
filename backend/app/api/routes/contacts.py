@@ -14,6 +14,7 @@ from app.db.models.frame import now
 from app.db.session import SessionFactory
 from app.message_schemas import ContactNickname, ContactOut
 from app.services.authentication import throttle
+from app.workers.retention import drain_deletions, enqueue_message_objects
 
 router = APIRouter()
 SENT = {"status": "sent"}
@@ -125,6 +126,11 @@ async def rename_contact(
 @router.delete("/{contact_id}", status_code=204)
 async def delete_contact(contact_id: UUID, user: User = Depends(current_user)):
     async with SessionFactory() as db:
-        await db.delete(await member_contact(db, contact_id, user.id))
+        row = await member_contact(db, contact_id, user.id)
+        messages = await db.scalars(select(Message).where(Message.contact_id == row.id))
+        await enqueue_message_objects(db, messages.all())
+        # The cascade removes the messages themselves.
+        await db.delete(row)
         await db.commit()
+    await drain_deletions()
     return Response(status_code=204)

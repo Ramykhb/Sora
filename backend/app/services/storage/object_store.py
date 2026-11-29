@@ -5,6 +5,7 @@ from app.core.config import settings
 from app.core.errors import BackendError
 
 logger = logging.getLogger(__name__)
+NAMESPACES = ("images", "messages")
 
 
 @lru_cache
@@ -99,10 +100,12 @@ def delete_image(key: str):
         if settings.storage_backend == "local":
             path = local_path(key)
             path.unlink(missing_ok=True)
-            try:
-                path.parent.rmdir()
-            except OSError:
-                pass
+            # Namespace directories are shared: removing one could break a concurrent upload.
+            if len(path.relative_to(settings.local_storage_dir.resolve()).parts) > 2:
+                try:
+                    path.parent.rmdir()
+                except OSError:
+                    pass
         else:
             client().delete_object(Bucket=settings.s3_bucket, Key=key)
     except Exception as exc:
@@ -110,24 +113,29 @@ def delete_image(key: str):
 
 
 def list_objects():
-    """List only this application's image namespace for orphan reconciliation."""
+    """List only this application's namespaces for orphan reconciliation."""
     from datetime import datetime, timezone
 
     if settings.storage_backend == "local":
         root = settings.local_storage_dir.resolve()
         return [
             (
-                str(path.relative_to(root)),
+                path.relative_to(root).as_posix(),  # Database keys use "/" on every system.
                 datetime.fromtimestamp(path.stat().st_mtime, timezone.utc),
             )
-            for path in (root / "images").rglob("*")
+            for namespace in NAMESPACES
+            for path in (root / namespace).rglob("*")
             if path.is_file()
         ]
     try:
         result = []
         paginator = client().get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix="images/"):
-            result.extend((item["Key"], item["LastModified"]) for item in page.get("Contents", []))
+        for namespace in NAMESPACES:
+            pages = paginator.paginate(Bucket=settings.s3_bucket, Prefix=f"{namespace}/")
+            for page in pages:
+                result.extend(
+                    (item["Key"], item["LastModified"]) for item in page.get("Contents", [])
+                )
         return result
     except Exception as exc:
         raise storage_error(exc) from exc

@@ -1,7 +1,10 @@
 """Messages between accepted contacts: delivery, heard and replied states, and privacy."""
 
 import asyncio
+import os
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,7 +14,10 @@ from app.core.config import settings
 from app.db import models
 from app.db.models.frame import now
 from app.services.message_language import detect_language
-from test_auth import account, headers
+from app.services.storage import object_store
+from app.workers.retention import cleanup_once, reconcile_orphans
+from test_api import create, upload
+from test_auth import PASSWORD, account, headers
 from test_contacts import BASE, count, pair
 
 MESSAGES = "/api/v1/messages"
@@ -384,3 +390,183 @@ def test_detect_language(text, fallback, expected):
 
 def test_detect_language_defaults_to_english():
     assert detect_language("123") == "en"
+
+
+VOICE = ("a.wav", b"voice", "audio/wav")
+
+
+def recordings():
+    return settings.local_storage_dir / "messages"
+
+
+def recording(message):
+    return recordings() / message["id"]
+
+
+def age(*paths, minutes=20):
+    old = time.time() - minutes * 60
+    for path in paths:
+        os.utime(path, (old, old))
+
+
+def local_storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "storage_backend", "local")
+    monkeypatch.setattr(settings, "local_storage_dir", tmp_path / "objects")
+
+
+def test_expired_messages_are_removed(client):
+    api, factory = client
+    a, b, cid = pair(api)
+    expired = sent(api, cid, a, audio=VOICE)
+    kept = sent(api, cid, b, audio=VOICE)
+    expired_text = sent(api, cid, a, "Text only")
+    for message in (expired, expired_text):
+        change(factory, message["id"], expires_at=now() - timedelta(seconds=1))
+
+    api.portal.call(cleanup_once)
+
+    assert not recording(expired).exists()
+    assert recording(kept).exists()
+    assert count(factory, models.Message) == 1
+    assert count(factory, models.ObjectDeletion) == 0
+
+
+def test_removing_contact_deletes_recordings(client):
+    api, factory = client
+    a, b, cid = pair(api)
+    c, _, other = pair(api, "other@example.com", "third@example.com")
+    removed = [sent(api, cid, a, audio=VOICE), sent(api, cid, b, audio=VOICE)]
+    sent(api, cid, a, "Text only")
+    kept = sent(api, other, c, audio=VOICE)
+
+    assert api.delete(f"{BASE}/{cid}", headers=b).status_code == 204
+
+    assert not any(recording(message).exists() for message in removed)
+    assert recording(kept).exists()
+    assert count(factory, models.Message) == 1
+    assert count(factory, models.ObjectDeletion) == 0
+
+
+def test_account_deletion_deletes_sent_and_received_recordings(client):
+    api, factory = client
+    a, b, cid = pair(api)
+    c = headers(account(api, "other@example.com"))
+    assert api.post(BASE, json={"email": "friend@example.com"}, headers=c).status_code == 202
+    other = inbox(api, a)["requests"][0]["id"]
+    assert api.post(f"{BASE}/{other}/accept", headers=a).status_code == 200
+    removed = [sent(api, cid, a, audio=VOICE), sent(api, cid, b, audio=VOICE)]
+    kept = sent(api, other, c, audio=VOICE)
+
+    response = api.request("DELETE", "/api/v1/auth/me", json={"password": PASSWORD}, headers=b)
+    assert response.status_code == 204, response.text
+
+    assert not any(recording(message).exists() for message in removed)
+    assert recording(kept).exists()
+    assert count(factory, models.Message) == 1
+    assert count(factory, models.ObjectDeletion) == 0
+
+
+def test_orphan_reconciliation_keeps_referenced_recordings(client):
+    api, _ = client
+    a, _, cid = pair(api)
+    message = sent(api, cid, a, audio=VOICE)
+    # An abandoned upload, a half-written one, and one still inside the grace period.
+    orphan, partial, recent = (recordings() / name for name in ("orphan", "partial.tmp", "new"))
+    for path in (orphan, partial, recent):
+        path.write_bytes(b"orphan")
+    age(recording(message), orphan, partial)
+    age(recent, minutes=5)
+
+    report = api.portal.call(reconcile_orphans)
+
+    assert report == {"orphan_objects_queued": 2}
+    assert sorted(recordings().iterdir()) == sorted([recording(message), recent])
+
+
+def test_orphan_reconciliation_reclaims_a_losing_concurrent_send(client, monkeypatch):
+    import app.api.routes.messages as routes
+
+    api, _ = client
+    a, _, cid = pair(api)
+    key = str(uuid4())
+    first = sent(api, cid, a, audio=VOICE, client_id=key)
+    real = routes.sent_before
+    calls = []
+
+    async def lost_race(*args):
+        calls.append(args)
+        return None if len(calls) == 1 else await real(*args)
+
+    monkeypatch.setattr(routes, "sent_before", lost_race)
+    assert sent(api, cid, a, audio=VOICE, client_id=key)["id"] == first["id"]
+    files = list(recordings().iterdir())
+    assert len(files) == 2
+    age(*files)
+
+    api.portal.call(reconcile_orphans)
+
+    assert list(recordings().iterdir()) == [recording(first)]
+
+
+def test_orphan_reconciliation_keeps_old_referenced_images(client):
+    api, _ = client
+    sid = create(api)
+    frame = upload(api, sid)
+    images = list((settings.local_storage_dir / "images").rglob("*.jpg"))
+    assert len(images) == 2
+    age(*images)
+
+    assert api.portal.call(reconcile_orphans) == {"orphan_objects_queued": 0}
+
+    url = f"/api/v1/sessions/{sid}/frames/{frame['id']}/image"
+    for query in ("", "?original=true"):
+        assert api.get(url + query).status_code == 200
+
+
+def test_local_object_keys_match_stored_keys(tmp_path, monkeypatch):
+    local_storage(tmp_path, monkeypatch)
+    assert object_store.list_objects() == []
+    keys = {"images/session/frame/original.jpg", "messages/recording"}
+    for key in keys:
+        object_store.put_image(key, b"content")
+    assert {key for key, _ in object_store.list_objects()} == keys
+
+
+def test_s3_listing_covers_images_and_recordings(monkeypatch):
+    stored = ["images/session/frame/original.jpg", "messages/recording", "elsewhere/file"]
+
+    class Bucket:
+        def get_paginator(self, _):
+            return self
+
+        def paginate(self, Bucket, Prefix):
+            yield {"Contents": [
+                {"Key": key, "LastModified": now()} for key in stored if key.startswith(Prefix)
+            ]}
+            yield {}
+
+    monkeypatch.setattr(settings, "storage_backend", "s3")
+    monkeypatch.setattr(object_store, "client", Bucket)
+    assert [key for key, _ in object_store.list_objects()] == stored[:2]
+
+
+def test_deleting_a_recording_cannot_break_a_concurrent_upload(tmp_path, monkeypatch):
+    local_storage(tmp_path, monkeypatch)
+    object_store.put_image("messages/old", b"old")
+    real = Path.write_bytes
+
+    def delete_first(path, content):
+        # Runs after the upload created the directory and before it writes the file.
+        object_store.delete_image("messages/old")
+        return real(path, content)
+
+    monkeypatch.setattr(Path, "write_bytes", delete_first)
+    object_store.put_image("messages/new", b"new")
+    assert object_store.get_image("messages/new") == b"new"
+
+
+def test_deleting_frame_images_removes_the_frame_directory(tmp_path, monkeypatch):
+    local_storage(tmp_path, monkeypatch)
+    object_store.put_image("images/session/frame/original.jpg", b"content")
+    object_store.delete_image("images/session/frame/original.jpg")
+    assert not (settings.local_storage_dir / "images" / "session" / "frame").exists()
