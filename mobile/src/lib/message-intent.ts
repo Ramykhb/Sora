@@ -17,21 +17,25 @@ const NO = phrases(
   'لا', 'كلا', 'لا شكرا', 'ليس الآن', 'مش هلق', 'مش هلأ', 'لا مش هلق', 'لا مش هلأ',
 );
 export function yesNo(transcript: string): 'yes' | 'no' | null {
+  // A question is never consent: «إيه؟» asks "what?".
+  if (/[?؟]/.test(transcript)) return null;
   const words = normalize(transcript);
   return YES.has(words) ? 'yes' : NO.has(words) ? 'no' : null;
 }
 
-const CANCEL = phrases('cancel', 'annuler', 'إلغاء');
-export function isCancel(text: string) { return CANCEL.has(normalize(text)); }
+const CANCEL = phrases('cancel', 'cancel it', 'cancel that', 'cancel please', 'annuler', 'annule', 'annulez', 'إلغاء', 'ألغِ', 'الغي');
+export function isCancel(text: string) { return CANCEL.has(parse(text).words); }
 
 const PLEASE = '(?: please| s il te plait| s il vous plait| من فضلك| لو سمحت| عمول معروف| اذا بتريد)?';
 const whole = (...bodies: string[]) => new RegExp(`^(?:${bodies.join('|')})${PLEASE}$`);
 const UNREAD = whole(
   '(?:do i have|are there|have i got)(?: any)?(?: new| unread)? messages', 'any(?: new| unread)? messages',
-  '(?:read|check|play)(?: me)?(?: my| the)?(?: new| unread)? messages?',
+  // "The message" may be something in view, so one message must be "my" message.
+  '(?:read|check|play)(?: me)?(?: my(?: new| unread)? messages?|(?: the)?(?: new| unread)? messages)',
   '(?:est ce que j ai|ai je|j ai)(?: des| de nouveaux| un)?(?: nouveaux| nouveau)? messages?',
   '(?:lis|lisez|ecoute|ecouter|lire)(?: moi)? (?:mes|les)(?: nouveaux)? messages',
-  '(?:هل )?(?:عندي|لدي|في|في عندي|عندي شي|في شي|وصلني|وصلتني)(?: اي| شي)? (?:رسايل|رساله)(?: جديده)?',
+  '(?:هل )?(?:عندي|لدي|في عندي|عندي شي|وصلني|وصلتني)(?: اي| شي)? (?:رسايل|رساله)(?: جديده)?',
+  '(?:هل )?(?:في|في شي)(?: اي| شي)? رسايل(?: جديده)?',
   '(?:اقرا|اقري|قرالي|سمعني)(?: لي)? (?:رسايلي|رسالتي|الرسايل|رسايل)(?: الجديده)?',
 );
 const UNREPLIED = whole(
@@ -49,18 +53,28 @@ export function messageQuery(transcript: string): 'unread' | 'unreplied' | null 
   return UNREAD.test(words) ? 'unread' : UNREPLIED.test(words) ? 'unreplied' : null;
 }
 
-// The first group is the request, the second the spoken name.
-const compose = (request: string) => new RegExp(`^(${request}) (.+?)${PLEASE}$`);
+// The first group is the request, the second the spoken name. A request is explicit
+// when it clearly asks to send; other wording also starts questions about the camera.
+const compose = (explicit: boolean, request: string) => ({ explicit, pattern: new RegExp(`^(${request}) (.+?)${PLEASE}$`) });
 const COMPOSE = [
-  compose('send (?:a |an )?(?:new )?(?:voice )?(?:message|text) to|chat with'),
+  compose(true, 'send (?:a |an )?(?:new )?(?:voice )?(?:message|text) to'),
+  compose(false, 'chat with'),
   // "Message" and "text" also start ordinary sentences, which are not names.
-  compose('(?:message|text)(?! (?:me|us|you|is|on|in|of|at|for|from|about|says?|reads?|this|that|these|the|a|an|and|it|to)(?: |$))'),
-  compose('(?:envoie|envoyer|envoyez) (?:un )?(?:message|texto|sms) a|(?:ecris|ecrire|ecrivez)(?: un message)? a|discute(?:r)? avec'),
+  compose(false, '(?:message|text)(?! (?:you|is|on|in|of|at|for|from|about|says?|reads?|this|that|these|a|an|and|it|to)(?: |$))'),
+  compose(true, '(?:envoie|envoyer|envoyez) (?:un )?(?:message|texto|sms) a|(?:ecris|ecrire|ecrivez)(?: un message)? a'),
+  compose(false, 'discute(?:r)? avec'),
   // An attached ل ("لسامي") stays in the name; matchContacts removes it if needed.
-  compose('(?:ارسل|ابعت|ابعث|بعات) (?:رساله|مسج)(?: (?:الي|ل)(?= )|(?= ل))|راسل|راسلي|احكي مع|حاكي|دردش مع|تحدث مع'),
+  compose(true, '(?:ارسل|ابعت|ابعث|بعات) (?:رساله|مسج)(?: (?:الي|ل)(?= )|(?= ل))'),
+  compose(false, 'راسل|راسلي|احكي مع|حاكي|دردش مع|تحدث مع'),
 ];
+// Places, descriptions, question words and pronouns that no contact's name starts with.
+const NOT_A_NAME = new RegExp(`^(?:${[
+  'here|there|above|below|over|under|near|written|color|size|what|who|where|me|us|the',
+  'ici|la|le|les|l|dessus|dessous|au dessus|au dessous|en dessous|sous|sur|pres|ecrit|ecrite|couleur|taille|quoi|que|qui|ou|moi|nous',
+  'هنا|هناك|هون|هونيك|فوق|تحت|قرب|بالقرب|جنب|مكتوب|المكتوب|لون|اللون|حجم|الحجم|شو|ماذا|ما|مين|من|لمين|وين|اين|انا|نحن|احنا|نحنا|لي|لنا',
+].join('|')})(?: |$)`);
 const count = (words: string) => words.split(' ').length;
-export function composeTarget(transcript: string): string | null {
+export function composeTarget(transcript: string): { name: string; explicit: boolean } | null {
   if (isSOSLocationCommand(transcript)) return null;
   // Keep each word's place so that the name is spoken back as it was written.
   const tokens = [...transcript.matchAll(/[\p{L}\p{M}\p{N}]+/gu)]
@@ -68,12 +82,13 @@ export function composeTarget(transcript: string): string | null {
       .map(word => ({ word, start: match.index, end: match.index + match[0].length })));
   const all = tokens.map(token => token.word).join(' ');
   const { words } = parse(all);
-  for (const pattern of COMPOSE) {
+  for (const { explicit, pattern } of COMPOSE) {
     const match = pattern.exec(words);
     if (!match) continue;
     const wakeWords = tokens.length - count(words);
     const first = wakeWords + count(match[1]);
-    return transcript.slice(tokens[first].start, tokens[first + count(match[2]) - 1].end);
+    const name = transcript.slice(tokens[first].start, tokens[first + count(match[2]) - 1].end);
+    return NOT_A_NAME.test(match[2]) || name.split(/\s+/).length > 4 ? null : { name, explicit };
   }
   return null;
 }

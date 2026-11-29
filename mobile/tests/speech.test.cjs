@@ -383,3 +383,17 @@ test('a warning that never plays still finishes for its subscribers', async t =>
   await flush();
   assert.deepEqual(warnings.map(warning => warning.settled), [true, true]);
 });
+
+test('a failing alert subscriber never silences a warning or leaves it stuck', async () => {
+  const { speech, spoken } = setup();
+  let finished;
+  speech.subscribeAlert(() => { throw new Error('Subscriber failed'); });
+  speech.subscribeAlert(value => { finished = watch(value.then(() => true)); });
+  await speech.alert('warning', 'Obstacle.', 'en', soon());
+  assert.deepEqual(spoken.map(item => item.text), ['Obstacle.']);
+  spoken[0].options.onDone();
+  await flush();
+  assert.equal(finished.settled, true);
+  await speech.answer('Next answer.', 'en');
+  assert.equal(spoken.at(-1).text, 'Next answer.');
+});

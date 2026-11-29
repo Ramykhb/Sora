@@ -147,7 +147,9 @@ export class SpeechController {
     const finished = new Promise<void>(resolve => { end = resolve; });
     const unregister = this.registerInterruptor(() => finish());
     const finish = () => { unregister(); end(); };
-    this.alertListeners.forEach(listener => listener(finished));
+    this.alertListeners.forEach(listener => {
+      try { listener(finished); } catch { /* A subscriber must never silence a safety warning. */ }
+    });
     try {
       await this.driver.stop();
       if (generation !== this.generation) return;

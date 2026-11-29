@@ -9,7 +9,7 @@ const { messageText } = require('../src/lib/message-text.ts');
 for (const [expected, phrases] of [
   ['yes', ['yes', 'Yeah.', 'sure', 'okay', 'yes please', 'oui', 'd\'accord', 'D’accord.', 'نعم', 'ايه', 'إيه', 'أكيد']],
   ['no', ['no', 'No, thanks.', 'not now', 'non merci', 'لا', 'لأ', 'لا شكراً']],
-  [null, ['no there is a car', 'yesterday', 'what is in front of me', 'yes what is that', 'oui mais attends', 'لا أعرف', '', '   ']],
+  [null, ['no there is a car', 'yesterday', 'what is in front of me', 'yes what is that', 'oui mais attends', 'إيه؟', 'ايه ?', 'Yes?', 'no?', 'Oui ?', 'لا؟', 'لا أعرف', '', '   ']],
 ]) {
   test(`yes or no: ${expected}`, () => {
     for (const phrase of phrases) assert.equal(yesNo(phrase), expected, phrase);
@@ -17,37 +17,59 @@ for (const [expected, phrases] of [
 }
 
 for (const [expected, phrases] of [
-  ['unread', ['Do I have any messages?', 'Read my messages', 'Hey Sora, read my messages', 'Read my messages please',
+  ['unread', ['Read my message', 'Check my new message', 'Read the messages', 'Check messages', 'Lis les messages', 'عندي رسالة؟', 'اقرأ رسالتي', 'في رسائل؟',
+    'Do I have any messages?', 'Read my messages', 'Hey Sora, read my messages', 'Read my messages please',
     'Est-ce que j\'ai des messages ?', 'Lis mes messages', 'عندي رسائل؟', 'اقرأ رسائلي', 'يا سورا، اقرأ رسائلي']],
   ['unreplied', ['Did I not reply to any messages?', 'Which messages haven\'t I replied to?', 'Which messages haven’t I replied to?',
     'À quels messages je n\'ai pas répondu ?', 'على أي رسائل لم أرد؟', 'في رسائل ما رديت عليها؟']],
-  [null, ['what does the message say', 'read the sign', 'read my messages and then describe the room', 'send a message to Sam', 'what is in front of me', '']],
+  [null, ['read the message', 'Check the message', 'play the message', 'read message', 'Read the new message', 'read me the message',
+    'Lis le message', 'Écoute le message', 'اقرأ الرسالة', 'سمعني الرسالة', 'في رسالة', 'هل في رسالة جديدة؟',
+    'what does the message say', 'read the sign', 'read my messages and then describe the room', 'send a message to Sam', 'what is in front of me', '']],
 ]) {
   test(`message query: ${expected}`, () => {
     for (const phrase of phrases) assert.equal(messageQuery(phrase), expected, phrase);
   });
 }
 
-test('only the whole word cancels a reply', () => {
-  for (const phrase of ['Cancel.', 'cancel', 'Annuler', 'إلغاء']) assert.equal(isCancel(phrase), true, phrase);
-  for (const phrase of ['cancel the meeting', 'annuler la réunion', 'إلغاء الموعد', 'no', '']) assert.equal(isCancel(phrase), false, phrase);
+test('only a whole cancel phrase cancels a reply', () => {
+  for (const phrase of ['Cancel.', 'cancel', 'Cancel it.', 'cancel that', 'Cancel, please.', 'Annuler', 'Annule.', 'Annulez', 'إلغاء', 'ألغِ', 'الغي',
+    'Hey Sora, cancel', 'Hé Sora, annule', 'يا سورا، إلغاء']) assert.equal(isCancel(phrase), true, phrase);
+  for (const phrase of ['cancel the meeting', 'Hey Sora, cancel the meeting', 'cancel that meeting', 'annuler la réunion', 'إلغاء الموعد', 'ألغِ الموعد',
+    'Hey Sora', 'no', '']) assert.equal(isCancel(phrase), false, phrase);
 });
 
-test('send-message phrases give the spoken name in its original spelling', () => {
-  for (const [phrase, name] of [
-    ['Send a message to Sam', 'Sam'], ['Message Sam', 'Sam'], ['Text Sam please', 'Sam'], ['Chat with Sam', 'Sam'],
-    ['Hey Sora, send a message to Sam', 'Sam'], ['Send a message to Sam.', 'Sam'], ['Envoie un message à Sam', 'Sam'], ['Écris à Sam', 'Sam'],
-    ['Hé Sora, écris à Zoé s\'il te plaît', 'Zoé'], ['Message Jean-Pierre O\'Brien', 'Jean-Pierre O\'Brien'], ['Message Zoé', 'Zoé'],
+for (const [explicit, cases] of [
+  [true, [
+    ['Send a message to Sam', 'Sam'], ['Hey Sora, send a message to Sam', 'Sam'], ['Send a message to Sam.', 'Sam'], ['Send a text to Sam please', 'Sam'],
+    ['Envoie un message à Sam', 'Sam'], ['Écris à Sam', 'Sam'], ['Hé Sora, écris à Zoé s\'il te plaît', 'Zoé'],
+    ['Send a message to Jean-Pierre O\'Brien', 'Jean-Pierre O\'Brien'], ['Send a message to Mary Jane van Dyke', 'Mary Jane van Dyke'],
     // An attached Arabic "to" stays: only matching can tell it from a name that starts with the same letter.
-    ['ابعت رسالة لسامي', 'لسامي'], ['ابعت رسالة ل سامي', 'سامي'], ['أرسل رسالة إلى سامي', 'سامي'], ['راسل سامي', 'سامي'],
-    ['احكي مع سامي', 'سامي'], ['يا سورا، راسل أحمد من فضلك', 'أحمد'], ['راسل لينا', 'لينا'],
-  ]) assert.equal(composeTarget(phrase), name, phrase);
-});
+    ['ابعت رسالة لسامي', 'لسامي'], ['ابعت رسالة ل سامي', 'سامي'], ['أرسل رسالة إلى سامي', 'سامي'], ['ابعت رسالة لعلي', 'لعلي'],
+  ]],
+  [false, [
+    ['Message Sam', 'Sam'], ['Text Sam please', 'Sam'], ['Chat with Sam', 'Sam'], ['Message Jean-Pierre O\'Brien', 'Jean-Pierre O\'Brien'],
+    ['Message Zoe\u0301', 'Zoe\u0301'], ['Discute avec Sam', 'Sam'], ['راسل سامي', 'سامي'], ['احكي مع سامي', 'سامي'],
+    ['يا سورا، راسل أحمد من فضلك', 'أحمد'], ['راسل لينا', 'لينا'], ['راسل علي', 'علي'], ['راسل إيلي', 'إيلي'],
+    // These could be names, so only a matching contact makes them messages.
+    ['Text: STOP', 'STOP'], ['Message board', 'board'], ['Message received', 'received'],
+  ]],
+]) {
+  test(`send-message phrases give the name as written (explicit: ${explicit})`, () => {
+    for (const [phrase, name] of cases) assert.deepEqual(composeTarget(phrase), { name, explicit }, phrase);
+  });
+}
 
 test('other requests are not send-message phrases', () => {
   for (const phrase of [
     'read my messages', 'what does the message say', 'send my location to my SOS contact', 'Hey Sora, send my location to my SOS contact',
-    'ارسل رسالة استغاثة', 'message', 'send a message', 'message me when you see a bus', 'text on the sign', 'ابعت رسالة', 'Sam', '',
+    'ارسل رسالة استغاثة', 'message',
+    'Text written on the door', 'Text color', 'text over there', 'text above the door', 'text below the sign', 'text under it', 'text near me',
+    'Text here', 'message there', 'text size', 'text what', 'text who is that', 'text where is the exit', 'text us', 'message the driver',
+    'Chat with the bus driver', 'Chat with me', 'Chat with us', 'Send a message to me', 'Send a message to the bus driver',
+    'text my friend who lives next door', 'Send a message to Sam and tell him now',
+    'écris à la pharmacie', 'écris à l\'infirmière', 'envoie un message à moi', 'discute avec nous', 'discute avec le chauffeur', 'message ici',
+    'text au-dessus de la porte', 'text écrit sur la porte', 'text couleur', 'text qui est là',
+    'راسل هنا', 'احكي معي', 'احكي مع مين', 'ابعت رسالة لمين', 'راسل فوق الباب', 'راسل المكتوب', 'send a message', 'message me when you see a bus', 'text on the sign', 'ابعت رسالة', 'Sam', '',
   ]) assert.equal(composeTarget(phrase), null, phrase);
 });
 
