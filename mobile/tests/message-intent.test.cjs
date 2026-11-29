@@ -62,16 +62,32 @@ for (const [explicit, cases] of [
 test('other requests are not send-message phrases', () => {
   for (const phrase of [
     'read my messages', 'what does the message say', 'send my location to my SOS contact', 'Hey Sora, send my location to my SOS contact',
-    'ارسل رسالة استغاثة', 'message',
-    'Text written on the door', 'Text color', 'text over there', 'text above the door', 'text below the sign', 'text under it', 'text near me',
-    'Text here', 'message there', 'text size', 'text what', 'text who is that', 'text where is the exit', 'text us', 'message the driver',
-    'Chat with the bus driver', 'Chat with me', 'Chat with us', 'Send a message to me', 'Send a message to the bus driver',
-    'text my friend who lives next door', 'Send a message to Sam and tell him now',
-    'écris à la pharmacie', 'écris à l\'infirmière', 'envoie un message à moi', 'discute avec nous', 'discute avec le chauffeur', 'message ici',
-    'text au-dessus de la porte', 'text écrit sur la porte', 'text couleur', 'text qui est là',
-    'راسل هنا', 'احكي معي', 'احكي مع مين', 'ابعت رسالة لمين', 'راسل فوق الباب', 'راسل المكتوب', 'send a message', 'message me when you see a bus', 'text on the sign', 'ابعت رسالة', 'Sam', '',
+    'ارسل رسالة استغاثة', 'message', 'text my friend who lives next door', 'Send a message to Sam and tell him now',
+    'احكي معي', 'send a message', 'message me when you see a bus', 'text on the sign', 'ابعت رسالة', 'Sam', '',
   ]) assert.equal(composeTarget(phrase), null, phrase);
 });
+
+// Real names can start with these words ("Le", "La Toya", «لي»), so only a matching contact decides.
+for (const [explicit, cases] of [
+  [false, [
+    ['Text written on the door', 'written on the door'], ['Text color', 'color'], ['text over there', 'over there'], ['text above the door', 'above the door'],
+    ['text below the sign', 'below the sign'], ['text under it', 'under it'], ['text near me', 'near me'], ['Text here', 'here'], ['message there', 'there'],
+    ['text size', 'size'], ['text what', 'what'], ['text who is that', 'who is that'], ['text where is the exit', 'where is the exit'], ['text us', 'us'],
+    ['message the driver', 'the driver'], ['Chat with the bus driver', 'the bus driver'], ['Chat with me', 'me'], ['Chat with us', 'us'],
+    ['discute avec nous', 'nous'], ['discute avec le chauffeur', 'le chauffeur'], ['message ici', 'ici'], ['text au-dessus de la porte', 'au-dessus de la porte'],
+    ['text écrit sur la porte', 'écrit sur la porte'], ['text couleur', 'couleur'], ['text qui est là', 'qui est là'],
+    ['راسل هنا', 'هنا'], ['احكي مع مين', 'مين'], ['راسل فوق الباب', 'فوق الباب'], ['راسل المكتوب', 'المكتوب'],
+    ['Message La Toya', 'La Toya'], ['Message Le', 'Le'], ['Chat with Les', 'Les'], ['راسل آنا', 'آنا'], ['راسل لي', 'لي'],
+  ]],
+  [true, [
+    ['Send a message to me', 'me'], ['Send a message to the bus driver', 'the bus driver'], ['écris à la pharmacie', 'la pharmacie'],
+    ['écris à l\'infirmière', 'l\'infirmière'], ['envoie un message à moi', 'moi'], ['ابعت رسالة لمين', 'لمين'],
+  ]],
+]) {
+  test(`unlikely names are flagged rather than dropped (explicit: ${explicit})`, () => {
+    for (const [phrase, name] of cases) assert.deepEqual(composeTarget(phrase), { name, explicit, unlikely: true }, phrase);
+  });
+}
 
 const contacts = [
   { nickname: 'Sammy', display_name: 'Sam Haddad' },

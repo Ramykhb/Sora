@@ -67,14 +67,16 @@ const COMPOSE = [
   compose(true, '(?:ارسل|ابعت|ابعث|بعات) (?:رساله|مسج)(?: (?:الي|ل)(?= )|(?= ل))'),
   compose(false, 'راسل|راسلي|احكي مع|حاكي|دردش مع|تحدث مع'),
 ];
-// Places, descriptions, question words and pronouns that no contact's name starts with.
+// Places, descriptions, question words and pronouns. Some names start with them too
+// ("Le", "La Toya", «لي»), so such a name is flagged and only a matching contact makes it one.
 const NOT_A_NAME = new RegExp(`^(?:${[
   'here|there|above|below|over|under|near|written|color|size|what|who|where|me|us|the',
   'ici|la|le|les|l|dessus|dessous|au dessus|au dessous|en dessous|sous|sur|pres|ecrit|ecrite|couleur|taille|quoi|que|qui|ou|moi|nous',
   'هنا|هناك|هون|هونيك|فوق|تحت|قرب|بالقرب|جنب|مكتوب|المكتوب|لون|اللون|حجم|الحجم|شو|ماذا|ما|مين|من|لمين|وين|اين|انا|نحن|احنا|نحنا|لي|لنا',
 ].join('|')})(?: |$)`);
 const count = (words: string) => words.split(' ').length;
-export function composeTarget(transcript: string): { name: string; explicit: boolean } | null {
+export type ComposeTarget = { name: string; explicit: boolean; unlikely?: true };
+export function composeTarget(transcript: string): ComposeTarget | null {
   if (isSOSLocationCommand(transcript)) return null;
   // Keep each word's place so that the name is spoken back as it was written.
   const tokens = [...transcript.matchAll(/[\p{L}\p{M}\p{N}]+/gu)]
@@ -88,7 +90,8 @@ export function composeTarget(transcript: string): { name: string; explicit: boo
     const wakeWords = tokens.length - count(words);
     const first = wakeWords + count(match[1]);
     const name = transcript.slice(tokens[first].start, tokens[first + count(match[2]) - 1].end);
-    return NOT_A_NAME.test(match[2]) || name.split(/\s+/).length > 4 ? null : { name, explicit };
+    if (name.split(/\s+/).length > 4) return null;
+    return NOT_A_NAME.test(match[2]) ? { name, explicit, unlikely: true } : { name, explicit };
   }
   return null;
 }
