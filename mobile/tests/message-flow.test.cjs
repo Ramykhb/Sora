@@ -16,34 +16,47 @@ const sam = person('sam', 'Sam Haddad');
 const zoe = person('zoe', 'Zoé Dupont', { nickname: 'Zoé' });
 const martin = person('martin', 'Sam Martin');
 
-function setup({ inbox = inboxOf([sam, zoe]), canSpeak = true } = {}) {
-  const h = { spoken: [], says: [], waits: [], marked: [], accepted: [], declined: [], replies: [], composed: [], inboxCalls: 0, inbox, inboxFails: false, canSpeak };
+const deferred = extra => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject, ...extra };
+};
+
+function setup({ inbox = inboxOf([sam, zoe]), canSpeak = true, real = false } = {}) {
+  const h = {
+    spoken: [], says: [], waits: [], marked: [], accepted: [], declined: [], replies: [], composed: [], inboxCalls: 0, inbox, inboxFails: false, canSpeak,
+    language: 'en', log: [], records: [], transcribes: [], sends: [], discarded: [], ids: 0,
+  };
   const driver = {
-    language: () => 'en',
+    language: () => h.language,
     canSpeak: () => h.canSpeak,
     say(text, language, options = {}) {
       // Like SpeechController, a new line ends the one before it.
       for (const pending of h.says.splice(0)) pending.resolve(false);
       h.spoken.push({ text, language, options });
+      h.log.push(`say:${text}`);
       return new Promise(resolve => h.says.push({ text, resolve }));
     },
     wait(ms) { return new Promise(resolve => h.waits.push({ ms, resolve })); },
-    buzz() {},
+    buzz() { h.log.push('buzz'); },
     inbox() { h.inboxCalls++; return h.inboxFails ? Promise.reject(new Error('offline')) : Promise.resolve(h.inbox); },
     markHeard(id) { h.marked.push(id); return Promise.resolve(); },
     accept(id) { h.accepted.push(id); return Promise.resolve(); },
     decline(id) { h.declined.push(id); return Promise.resolve(); },
-    record: () => new Promise(() => {}),
-    transcribe: () => new Promise(() => {}),
-    send: () => new Promise(() => {}),
-    discard() {},
-    newId: () => 'client-id',
+    record(signal) { h.log.push('record'); const call = deferred({ signal }); h.records.push(call); return call.promise; },
+    transcribe(recording, language) { h.log.push('transcribe'); const call = deferred({ recording, language }); h.transcribes.push(call); return call.promise; },
+    send(contactId, reply) { h.log.push('send'); const call = deferred({ contactId, reply }); h.sends.push(call); return call.promise; },
+    discard(recording) { h.log.push(`discard:${recording.uri}`); h.discarded.push(recording.uri); },
+    newId: () => `client-${++h.ids}`,
   };
   const flow = new MessageFlow(driver);
-  // Recording a reply or a new message is Task 7; record what would start it.
-  flow.reply = contact => h.replies.push(contact.id);
-  flow.compose = contact => h.composed.push(contact.id);
+  if (!real) {
+    // Record what would start a reply or a new message.
+    flow.reply = contact => h.replies.push(contact.id);
+    flow.compose = contact => h.composed.push(contact.id);
+  }
   Object.assign(h, {
+    driver,
     flow,
     lines: () => h.spoken.map(line => line.text),
     last: () => h.spoken.at(-1)?.text,
@@ -67,6 +80,34 @@ function setup({ inbox = inboxOf([sam, zoe]), canSpeak = true } = {}) {
       assert.equal(flow.hear(text), expected, text);
       await flush();
     },
+    // The one-second gap between countdown numbers passes.
+    async tick() {
+      await flush();
+      const timers = h.waits.splice(0);
+      assert.ok(timers.some(timer => timer.ms === 1000), 'no countdown gap is running');
+      for (const timer of timers) timer.resolve();
+      await flush();
+    },
+    // Sora says the intro and counts down; the recorder starts only after "one".
+    async countdown(intro = 'OK. Speak after the countdown.') {
+      await flush();
+      assert.equal(h.last(), intro);
+      const records = h.records.length;
+      await h.done();
+      for (const number of ['Three', 'two']) {
+        assert.equal(h.last(), number);
+        await h.done();
+        assert.equal(h.last(), number, 'the next number waits a full second');
+        await h.tick();
+      }
+      assert.equal(h.last(), 'one');
+      await flush();
+      assert.equal(h.records.length, records, 'recording starts after the countdown');
+      await h.done();
+      assert.equal(h.records.length, records + 1);
+    },
+    async recorded(uri = 'file:1') { h.records.at(-1).resolve({ kind: 'recorded', recording: { uri } }); await flush(); },
+    async transcribed(text, language = 'en') { h.transcribes.at(-1).resolve({ text, language }); await flush(); },
   });
   return h;
 }
@@ -654,4 +695,530 @@ test('stop and reset end the flow; late speech results change nothing; reset for
   h.flow.interrupt(new Promise(() => {}));
   h.flow.reset();
   assert.equal(h.flow.active, false);
+});
+
+// Recording and sending replies and new messages.
+const said = (h, text) => h.spoken.find(line => line.text === text);
+const sent = name => `Your message was sent to ${name}.`;
+const notSent = 'Your message was not sent. Do you want to try again?';
+const interrupted = 'Your recording was interrupted. Do you want to try again?';
+async function startReply(h, inbox = inboxOf([sam], [message('m1', 'sam', 'Are you coming?', 1)])) {
+  h.flow.offer(inbox);
+  await h.hear('yes');
+  await h.done();
+  assert.equal(h.last(), 'Do you want to reply?');
+  await h.done();
+  await h.hear('yes');
+}
+async function recordReply(h, uri = 'file:1') {
+  await startReply(h);
+  await h.countdown();
+  await h.recorded(uri);
+}
+
+test('a reply is counted down, recorded, transcribed, sent, discarded, and confirmed', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  const start = h.log.indexOf('say:OK. Speak after the countdown.');
+  await h.countdown();
+  await h.recorded();
+  assert.deepEqual(h.transcribes[0].recording, { uri: 'file:1' });
+  assert.equal(h.transcribes[0].language, 'en');
+  await h.transcribed('On my way', 'en');
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.sends[0].contactId, 'sam');
+  assert.deepEqual(h.sends[0].reply, { clientId: 'client-1', recording: { uri: 'file:1' }, text: 'On my way', language: 'en' });
+  h.sends[0].resolve();
+  await flush();
+  assert.deepEqual(h.log.slice(start), [
+    'say:OK. Speak after the countdown.', 'say:Three', 'say:two', 'say:one', 'buzz', 'record', 'buzz', 'transcribe', 'send', 'discard:file:1', `say:${sent('Sam Haddad')}`,
+  ]);
+  for (const text of ['OK. Speak after the countdown.', 'Three', 'two', 'one']) assert.deepEqual(said(h, text).options, { local: true }, text);
+  assert.deepEqual(said(h, sent('Sam Haddad')).options, { private: true });
+  await h.done();
+  assert.equal(h.flow.active, false);
+  assert.deepEqual(h.discarded, ['file:1']);
+});
+
+test('the countdown numbers are one second apart and recording waits for the last one', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  await h.done();
+  assert.equal(h.last(), 'Three');
+  const gaps = () => h.waits.filter(timer => timer.ms === 1000);
+  assert.equal(gaps().length, 1, 'the gap starts with the number');
+  // The second passes before Sora finishes the number: the next waits for the number too.
+  gaps().forEach(timer => timer.resolve());
+  h.waits = h.waits.filter(timer => timer.ms !== 1000);
+  await flush();
+  assert.equal(h.last(), 'Three');
+  await h.done();
+  assert.equal(h.last(), 'two');
+  await h.done();
+  await h.tick();
+  assert.equal(h.last(), 'one');
+  await flush();
+  assert.equal(h.records.length, 0);
+  // A number cut off still counts as said.
+  await h.done(false);
+  assert.equal(h.records.length, 1);
+});
+
+test('a new message to a contact uses the compose intro and is sent to that contact', async () => {
+  const h = setup({ real: true });
+  h.flow.offer(inboxOf([sam, zoe]));
+  await h.hear('Message Sam');
+  const intro = 'OK. Speak your message for Sam Haddad after the countdown.';
+  assert.deepEqual(said(h, intro).options, { local: true, private: true });
+  await h.countdown(intro);
+  await h.recorded();
+  await h.transcribed('See you later');
+  assert.equal(h.sends[0].contactId, 'sam');
+  assert.equal(h.sends[0].reply.text, 'See you later');
+  h.sends[0].resolve();
+  await flush();
+  assert.equal(h.last(), sent('Sam Haddad'));
+  assert.deepEqual(h.discarded, ['file:1']);
+});
+
+test('a new message whose send fails can be sent again, like a reply', async () => {
+  const h = setup({ real: true });
+  h.flow.offer(inboxOf([sam, zoe]));
+  await h.hear('Message Zoé');
+  await h.countdown('OK. Speak your message for Zoé after the countdown.');
+  await h.recorded();
+  await h.transcribed('Salut');
+  h.sends[0].reject(new Error('offline'));
+  await flush();
+  assert.equal(h.last(), notSent);
+  await h.hear('yes');
+  assert.equal(h.sends[1].contactId, 'zoe');
+  assert.equal(h.sends[1].reply, h.sends[0].reply);
+  h.sends[1].resolve();
+  await flush();
+  assert.equal(h.last(), sent('Zoé'));
+});
+
+test('after a reply is sent, the next contact is announced', async () => {
+  const h = setup({ real: true });
+  await startReply(h, inboxOf([sam, zoe], [message('m1', 'sam', 'Are you coming?', 1), message('z1', 'zoe', 'Salut', 2)]));
+  await h.countdown();
+  await h.recorded();
+  await h.transcribed('Yes');
+  h.sends[0].resolve();
+  await flush();
+  await h.done();
+  assert.equal(h.last(), announceOne('Zoé'));
+});
+
+test('when nothing is heard Sora offers one retry, then says nothing was sent', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  await h.countdown();
+  h.records[0].resolve({ kind: 'no-speech' });
+  await flush();
+  assert.equal(h.last(), 'I didn\'t hear anything. Do you want to try again?');
+  assert.deepEqual(h.spoken.at(-1).options, {});
+  await h.done();
+  await h.hear('yes');
+  await h.countdown();
+  h.records[1].resolve({ kind: 'no-speech' });
+  await flush();
+  assert.equal(h.last(), 'Nothing was sent.');
+  await h.done();
+  assert.equal(h.flow.active, false);
+  assert.equal(h.sends.length, 0);
+  assert.equal(h.lines().filter(line => line.startsWith('I didn\'t hear')).length, 1);
+
+  for (const answer of ['no', null]) {
+    const other = setup({ real: true });
+    await startReply(other);
+    await other.countdown();
+    other.records[0].resolve({ kind: 'no-speech' });
+    await other.done();
+    if (answer) await other.hear(answer);
+    else { await other.silence(); await other.done(); await other.silence(); }
+    assert.equal(other.flow.active, false);
+    assert.equal(other.records.length, 1);
+    assert.equal(other.sends.length, 0);
+  }
+});
+
+test('a reply that is only "cancel" is discarded and nothing is sent', async () => {
+  for (const [language, word, intro, line] of [
+    ['en', 'Cancel.', 'OK. Speak after the countdown.', 'Cancelled. Nothing was sent.'],
+    ['ar', 'إلغاء', 'حسناً. تحدث بعد العد التنازلي.', 'تم الإلغاء. لم يتم إرسال أي شيء.'],
+    ['fr', 'Annuler', 'D’accord. Parlez après le compte à rebours.', 'Annulé. Rien n’a été envoyé.'],
+  ]) {
+    const h = setup({ real: true });
+    h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'Are you coming?', 1)]));
+    await h.hear('yes');
+    await h.done();
+    await h.done();
+    h.language = language;
+    await h.hear('yes');
+    assert.equal(h.last(), intro, language);
+    assert.equal(h.spoken.at(-1).language, { en: 'en-US', fr: 'fr-FR', ar: 'ar-SA' }[language]);
+    await h.done();
+    for (let number = 0; number < 2; number++) { await h.done(); await h.tick(); }
+    await h.done();
+    await h.recorded();
+    await h.transcribed(word, language);
+    assert.equal(h.sends.length, 0, language);
+    assert.deepEqual(h.discarded, ['file:1'], language);
+    assert.equal(h.last(), line, language);
+    await h.done();
+    assert.equal(h.flow.active, false);
+  }
+});
+
+test('a reply whose transcription fails is sent without text, in the phone language', async () => {
+  const h = setup({ real: true });
+  h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'Are you coming?', 1)]));
+  await h.hear('yes');
+  await h.done();
+  await h.done();
+  h.language = 'fr';
+  await h.hear('oui');
+  await h.done();
+  for (let number = 0; number < 2; number++) { await h.done(); await h.tick(); }
+  await h.done();
+  await h.recorded();
+  assert.equal(h.transcribes[0].language, 'fr');
+  h.transcribes[0].reject(new Error('no network'));
+  await flush();
+  assert.deepEqual(h.sends[0].reply, { clientId: 'client-1', recording: { uri: 'file:1' }, text: '', language: 'fr' });
+});
+
+test('a failed send is not sent and can be retried with the same recording and ID', async () => {
+  const h = setup({ real: true });
+  await recordReply(h);
+  await h.transcribed('On my way');
+  h.sends[0].reject(new Error('offline'));
+  await flush();
+  assert.equal(h.last(), notSent);
+  assert.deepEqual(h.discarded, [], 'the recording is kept for the retry');
+  await h.done();
+  await h.hear('yes');
+  assert.equal(h.records.length, 1, 'not recorded again');
+  assert.equal(h.transcribes.length, 1, 'not transcribed again');
+  assert.equal(h.sends.length, 2);
+  assert.deepEqual(h.sends[1].reply, { clientId: 'client-1', recording: { uri: 'file:1' }, text: 'On my way', language: 'en' });
+  h.sends[1].reject(new Error('offline'));
+  await flush();
+  assert.equal(h.last(), notSent);
+  await h.hear('no');
+  assert.deepEqual(h.discarded, ['file:1']);
+  assert.equal(h.flow.active, false);
+  assert.equal(h.sends.length, 2);
+
+  const quiet = setup({ real: true });
+  await recordReply(quiet);
+  await quiet.transcribed('On my way');
+  quiet.sends[0].reject(new Error('offline'));
+  await quiet.done();
+  await quiet.silence();
+  assert.equal(quiet.last(), notSent, 'asked once more');
+  assert.equal(quiet.lines().filter(line => line === notSent).length, 2);
+  await quiet.done();
+  await quiet.silence();
+  assert.equal(quiet.flow.active, false);
+  assert.deepEqual(quiet.discarded, ['file:1']);
+  assert.equal(quiet.sends.length, 1);
+});
+
+test('a send refused because the contact is gone says so, discards, and asks nothing', async () => {
+  for (const status of [403, 404]) {
+    const h = setup({ real: true });
+    await recordReply(h);
+    await h.transcribed('On my way');
+    h.sends[0].reject(Object.assign(new Error('gone'), { status }));
+    await flush();
+    assert.equal(h.last(), 'Your message was not sent. Sam Haddad is no longer your contact.');
+    assert.deepEqual(h.spoken.at(-1).options, { private: true });
+    assert.deepEqual(h.discarded, ['file:1']);
+    await h.done();
+    assert.equal(h.flow.active, false, String(status));
+    assert.equal(h.sends.length, 1);
+    assert.equal(h.lines().includes(notSent), false);
+  }
+  // Other refusals can be retried.
+  const h = setup({ real: true });
+  await recordReply(h);
+  await h.transcribed('On my way');
+  h.sends[0].reject(Object.assign(new Error('busy'), { status: 500 }));
+  await flush();
+  assert.equal(h.last(), notSent);
+});
+
+test('a contact removed before the reply starts is not recorded for', async () => {
+  const h = setup({ real: true });
+  h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'Are you coming?', 1)]));
+  await h.hear('yes');
+  await h.done();
+  await h.done();
+  // A poll while the question is asked: Sam removed the contact.
+  h.flow.offer(inboxOf([zoe]));
+  await h.hear('yes');
+  assert.equal(h.last(), 'Your message was not sent. Sam Haddad is no longer your contact.');
+  assert.deepEqual(h.spoken.at(-1).options, { private: true });
+  await h.done();
+  assert.equal(h.flow.active, false);
+  assert.equal(h.records.length, 0);
+
+  const composing = setup({ real: true, inbox: inboxOf([zoe]) });
+  composing.flow.offer(inboxOf([sam, zoe]));
+  await composing.hear('Message Sam');
+  assert.equal(composing.inboxCalls, 1);
+  assert.equal(composing.last(), 'Your message was not sent. Sam Haddad is no longer your contact.');
+  await composing.done();
+  assert.equal(composing.flow.active, false);
+  assert.equal(composing.records.length, 0);
+});
+
+test('a warning during the countdown stops it and asks to try again once it ends', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  await h.done();
+  assert.equal(h.last(), 'Three');
+  const count = h.spoken.length;
+  let end;
+  h.flow.interrupt(new Promise(resolve => { end = resolve; }));
+  await h.done(false);
+  await h.tick();
+  assert.equal(h.spoken.length, count, 'nothing more is said during the warning');
+  assert.equal(h.records.length, 0);
+  end();
+  await flush();
+  assert.equal(h.last(), interrupted);
+  assert.deepEqual(h.spoken.at(-1).options, {});
+  await h.done();
+  await h.hear('yes');
+  await h.countdown();
+  await h.recorded();
+  await h.transcribed('On my way');
+  h.sends[0].resolve();
+  await flush();
+  assert.equal(h.last(), sent('Sam Haddad'));
+});
+
+test('a warning during recording aborts and discards it, then asks to try again', async () => {
+  for (const settles of ['recorded', 'aborted', 'rejected']) {
+    const h = setup({ real: true });
+    await startReply(h);
+    await h.countdown();
+    let end;
+    h.flow.interrupt(new Promise(resolve => { end = resolve; }));
+    assert.equal(h.records[0].signal.aborted, true);
+    if (settles === 'recorded') await h.recorded();
+    else if (settles === 'aborted') h.records[0].resolve({ kind: 'aborted' });
+    else h.records[0].reject(new Error('aborted'));
+    await flush();
+    assert.deepEqual(h.discarded, settles === 'recorded' ? ['file:1'] : [], settles);
+    assert.equal(h.transcribes.length, 0);
+    const count = h.spoken.length;
+    // An answer during the warning is not taken.
+    await h.hear('yes');
+    assert.equal(h.spoken.length, count);
+    end();
+    await flush();
+    assert.equal(h.last(), interrupted, settles);
+    await h.hear('no');
+    assert.equal(h.flow.active, false);
+    assert.equal(h.records.length, 1);
+    assert.equal(h.sends.length, 0);
+  }
+});
+
+test('a recording that settles only after the warning ended is still discarded', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  await h.countdown();
+  h.flow.interrupt(Promise.resolve());
+  await flush();
+  assert.equal(h.last(), interrupted);
+  await h.hear('yes');
+  await h.recorded('file:old');
+  assert.deepEqual(h.discarded, ['file:old']);
+  assert.equal(h.transcribes.length, 0);
+  await h.countdown();
+  h.records.at(-1).resolve({ kind: 'recorded', recording: { uri: 'file:new' } });
+  await flush();
+  await h.transcribed('On my way');
+  assert.deepEqual(h.sends[0].reply.recording, { uri: 'file:new' });
+});
+
+test('a recorder that stops by itself asks to try again', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  await h.countdown();
+  h.records[0].resolve({ kind: 'aborted' });
+  await flush();
+  assert.equal(h.last(), interrupted);
+  await h.hear('yes');
+  await h.countdown();
+  assert.equal(h.records.length, 2);
+});
+
+test('a warning while sending does not resend; the result is told once it ends', async () => {
+  for (const outcome of ['sent', 'failed']) {
+    const h = setup({ real: true });
+    await recordReply(h);
+    let end;
+    h.flow.interrupt(new Promise(resolve => { end = resolve; }));
+    await h.transcribed('On my way');
+    assert.equal(h.sends.length, 1);
+    if (outcome === 'sent') h.sends[0].resolve(); else h.sends[0].reject(new Error('offline'));
+    await flush();
+    const count = h.spoken.length;
+    end();
+    await flush();
+    assert.equal(h.spoken.length, count + 1);
+    assert.equal(h.last(), outcome === 'sent' ? sent('Sam Haddad') : notSent);
+    assert.equal(h.sends.length, 1);
+    assert.equal(h.transcribes.length, 1);
+  }
+});
+
+test('stop while recording, transcribing, or asking to resend sends nothing and discards the recording', async () => {
+  const recording = setup({ real: true });
+  await startReply(recording);
+  await recording.countdown();
+  recording.flow.stop();
+  assert.equal(recording.flow.active, false);
+  assert.equal(recording.records[0].signal.aborted, true);
+  await recording.recorded();
+  assert.deepEqual(recording.discarded, ['file:1']);
+  assert.equal(recording.transcribes.length, 0);
+
+  const transcribing = setup({ real: true });
+  await recordReply(transcribing);
+  transcribing.flow.stop();
+  assert.deepEqual(transcribing.discarded, [], 'not deleted while it is being read');
+  await transcribing.transcribed('On my way');
+  assert.equal(transcribing.sends.length, 0);
+  assert.deepEqual(transcribing.discarded, ['file:1']);
+  assert.equal(transcribing.spoken.at(-1).text, 'one');
+
+  const asking = setup({ real: true });
+  const inbox = inboxOf([sam], [message('m1', 'sam', 'Are you coming?', 1)]);
+  await recordReply(asking);
+  await asking.transcribed('On my way');
+  asking.sends[0].reject(new Error('offline'));
+  await flush();
+  assert.equal(asking.last(), notSent);
+  asking.flow.reset();
+  assert.deepEqual(asking.discarded, ['file:1']);
+  await asking.hear('yes', false);
+  assert.equal(asking.sends.length, 1);
+  // Reset forgets what was announced.
+  asking.flow.offer(inbox);
+  assert.equal(asking.last(), announceOne('Sam Haddad'));
+});
+
+test('a send already started finishes silently after stop, and its recording is discarded then', async () => {
+  const h = setup({ real: true });
+  await recordReply(h);
+  await h.transcribed('On my way');
+  h.flow.stop();
+  assert.deepEqual(h.discarded, [], 'not deleted while it is being uploaded');
+  const count = h.spoken.length;
+  h.sends[0].resolve();
+  await flush();
+  assert.deepEqual(h.discarded, ['file:1']);
+  assert.equal(h.spoken.length, count);
+  assert.equal(h.flow.active, false);
+
+  const failed = setup({ real: true });
+  await recordReply(failed);
+  await failed.transcribed('On my way');
+  failed.flow.reset();
+  failed.sends[0].reject(new Error('offline'));
+  await flush();
+  assert.deepEqual(failed.discarded, ['file:1']);
+  assert.equal(failed.flow.active, false);
+  assert.notEqual(failed.last(), notSent);
+});
+
+test('while recording or sending, everything heard is consumed and changes nothing', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  await h.countdown();
+  const count = h.spoken.length;
+  for (const text of ['what is in front of me', 'Message Zoé', 'Read my messages', 'stop speaking', 'no', 'cancel']) await h.hear(text);
+  assert.equal(h.flow.active, true);
+  assert.equal(h.records[0].signal.aborted, false);
+  await h.recorded();
+  for (const text of ['what is in front of me', 'Message Zoé', 'no', 'cancel']) await h.hear(text);
+  await h.transcribed('On my way');
+  for (const text of ['what is in front of me', 'repeat that', 'yes']) await h.hear(text);
+  assert.equal(h.spoken.length, count);
+  assert.equal(h.inboxCalls, 0);
+  h.flow.offer(inboxOf([sam, zoe], [message('z1', 'zoe', 'Salut', 2)]));
+  assert.equal(h.spoken.length, count, 'nothing is announced while sending');
+  h.sends[0].resolve();
+  await flush();
+  assert.equal(h.last(), sent('Sam Haddad'));
+  assert.equal(h.sends.length, 1);
+});
+
+test('during the countdown, cancel stops it and its own numbers are ignored', async () => {
+  const h = setup({ real: true });
+  await startReply(h);
+  await h.done();
+  await h.hear('three');
+  await h.hear('what is in front of me');
+  assert.equal(h.flow.active, true);
+  await h.hear('Cancel');
+  assert.equal(h.last(), 'Cancelled. Nothing was sent.');
+  await h.done();
+  h.waits.splice(0).forEach(timer => timer.resolve());
+  await flush();
+  assert.equal(h.flow.active, false);
+  assert.equal(h.records.length, 0);
+  assert.equal(h.lines().includes('two'), false);
+});
+
+test('a recorder that fails or throws never leaves the flow stuck', async () => {
+  for (const fault of ['reject', 'throw', 'weird']) {
+    const h = setup({ real: true });
+    if (fault === 'throw') h.driver.record = () => { throw new Error('no microphone'); };
+    await startReply(h);
+    await h.done();
+    for (let number = 0; number < 2; number++) { await h.done(); await h.tick(); }
+    await h.done();
+    if (fault === 'reject') h.records[0].reject(new Error('no microphone'));
+    if (fault === 'weird') h.records[0].resolve(undefined);
+    await flush();
+    assert.equal(h.last(), 'Nothing was sent.', fault);
+    await h.done();
+    assert.equal(h.flow.active, false, fault);
+  }
+});
+
+test('a transcriber, sender or discard that throws never leaves the flow stuck', async () => {
+  const h = setup({ real: true });
+  h.driver.send = () => { throw new Error('bad'); };
+  h.driver.transcribe = () => { throw new Error('bad'); };
+  h.driver.discard = () => { throw new Error('bad'); };
+  await recordReply(h);
+  await flush();
+  assert.equal(h.last(), notSent);
+  await h.hear('no');
+  assert.equal(h.flow.active, false);
+});
+
+test('starting a reply never throws, even when speech does', async () => {
+  const h = setup({ real: true });
+  h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'Hi', 1)]));
+  await h.hear('yes');
+  await h.done();
+  await h.done();
+  h.driver.say = () => { throw new Error('speech gone'); };
+  assert.doesNotThrow(() => h.flow.hear('yes'));
+  // Lines that cannot be said count as said: the countdown still runs.
+  await h.tick();
+  await h.tick();
+  await flush();
+  assert.equal(h.records.length, 1);
 });

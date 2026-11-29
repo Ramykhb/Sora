@@ -1,7 +1,7 @@
 // The voice message dialogue: announce messages, read them, offer a reply, and start chats
 // by name. Device-free: speech, timers, the inbox and recording all come from a FlowDriver.
 import type { ContactInfo, Inbox, InboxMessage } from './api';
-import { composeTarget, matchContacts, messageQuery, yesNo } from './message-intent';
+import { composeTarget, isCancel, matchContacts, messageQuery, yesNo } from './message-intent';
 import { messageText, type MessageKey } from './message-text';
 import { normalize, parse, voiceInput } from './voice-commands';
 import { speechLanguage, type VoiceLanguage } from './voice-language';
@@ -27,12 +27,31 @@ export type FlowDriver = {
 };
 
 const ANSWER_MS = 8000;
+const COUNTDOWN_MS = 1000;
 type Values = { name?: string; count?: number; email?: string; list?: string };
 type Group = { contact: ContactInfo; messages: InboxMessage[] };
+type Reply = { clientId: string; recording: Recording; text: string; language: string };
+// One reply or new message, from its countdown until it is sent or dropped. It owns the
+// recording, which is discarded once the session closes and no driver call still reads it.
+type Session = {
+  contact: ContactInfo;
+  intro: 'countdownIntro' | 'composeIntro';
+  // The one retry after nothing was heard has been used.
+  retried: boolean;
+  closed: boolean;
+  recording: Recording | null;
+  // What was sent, so that a retry sends the same message with the same ID.
+  reply: Reply | null;
+  // Driver calls still using the recording.
+  using: number;
+  abort: AbortController | null;
+};
+type Outcome = 'sent' | 'cancelled' | 'gone' | 'failed' | 'closed';
 type Question =
   | { kind: 'announce' | 'hearAgain' | 'askReply'; group: Group }
   | { kind: 'request' | 'confirmCompose'; contact: ContactInfo }
-  | { kind: 'confirmWhich'; contacts: ContactInfo[]; index: number };
+  | { kind: 'confirmWhich'; contacts: ContactInfo[]; index: number }
+  | { kind: 'noSpeech' | 'interruptedReply' | 'notSent'; session: Session };
 type Item = { kind: 'announce' | 'hearAgain'; group: Group } | { kind: 'request'; contact: ContactInfo };
 type Step =
   // Waiting for yes or no, from the moment the question starts.
@@ -43,14 +62,27 @@ type Step =
   | { kind: 'tell'; key: MessageKey; values: Values; then: () => void }
   // A request whose result is kept, so that a warning never makes it run twice.
   | { kind: 'work'; task: () => Promise<() => void>; result?: Promise<() => void> }
-  // Recording and sending (Task 7).
-  | { kind: 'reply' | 'compose'; contact: ContactInfo };
+  // Starts recording a reply or a new message.
+  | { kind: 'reply' | 'compose'; contact: ContactInfo }
+  // The countdown, then the recording.
+  | { kind: 'record'; session: Session }
+  // Transcribing and sending; the result is kept, so that a warning never sends twice.
+  | { kind: 'send'; session: Session; result?: Promise<Outcome> };
 
 const ask = (question: Question): Step => ({ kind: 'ask', question, repeated: false });
 const nameOf = (contact: ContactInfo) => contact.nickname || contact.display_name;
 const speechTag = (language: string) => speechLanguage(language === 'fr' || language === 'ar' ? language : 'en');
 const words = (text: string) => normalize(text).split(' ').filter(Boolean);
 const time = (message: InboxMessage) => Date.parse(message.created_at) || 0;
+const accepted = (contacts: ContactInfo[]) => contacts.filter(contact => contact.status === 'accepted');
+const sessionOf = (step: Step | null) =>
+  step?.kind === 'record' || step?.kind === 'send' ? step.session
+    : step?.kind === 'ask' && 'session' in step.question ? step.question.session : null;
+// The server refuses messages to someone who is no longer a contact.
+const contactGone = (error: unknown) => {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 403 || status === 404;
+};
 
 export class MessageFlow {
   private step: Step | null = null;
@@ -62,6 +94,8 @@ export class MessageFlow {
   // A safety warning is playing: steps are kept, and run once it ends. Ending the flow
   // does not end the warning, so nothing new is said over it.
   private warning: object | null = null;
+  // The reply being recorded or sent; closed as soon as the flow moves to anything else.
+  private session: Session | null = null;
   // The question whose line Sora finished saying.
   private spoken: Step | null = null;
   private inbox: Inbox | null = null;
@@ -89,6 +123,12 @@ export class MessageFlow {
     const text = transcript.trim();
     if (!text) return false;
     const step = this.step;
+    // Sora's own countdown and the reply being sent are not commands; only "cancel"
+    // stops a countdown that has not started recording yet.
+    if (step?.kind === 'record' || step?.kind === 'send') {
+      if (step.kind === 'record' && !step.session.abort && isCancel(text)) this.tell('cancelled', {}, () => this.next());
+      return true;
+    }
     const input = voiceInput(text);
     const command = input?.kind === 'command' ? input.action : null;
     if (step?.kind === 'read' || step?.kind === 'paused') {
@@ -143,9 +183,139 @@ export class MessageFlow {
     this.inbox = null;
   }
 
-  // Task 7 records and sends here, then calls next().
-  private reply(contact: ContactInfo) { void contact; this.next(); }
-  private compose(contact: ContactInfo) { void contact; this.next(); }
+  private reply(contact: ContactInfo) { this.begin(contact, 'countdownIntro'); }
+  private compose(contact: ContactInfo) { this.begin(contact, 'composeIntro'); }
+
+  private begin(contact: ContactInfo, intro: Session['intro']) {
+    try {
+      // The latest inbox says whether they are still a contact.
+      const current = this.inbox ? accepted(this.inbox.contacts).find(candidate => candidate.id === contact.id) : contact;
+      if (!current) { this.tell('contactGone', { name: nameOf(contact) }, () => this.end()); return; }
+      this.run({
+        kind: 'record',
+        session: { contact: current, intro, retried: false, closed: false, recording: null, reply: null, using: 0, abort: null },
+      });
+    } catch { this.end(); }
+  }
+
+  // Says the intro and counts down, then records. Each continuation checks it is still current.
+  private async take(session: Session, generation: number) {
+    const live = () => generation === this.generation && !session.closed;
+    const values = session.intro === 'composeIntro' ? { name: nameOf(session.contact) } : {};
+    await this.line(session.intro, values, true);
+    if (!live()) return;
+    // The numbers start one second apart, and each waits for the one before to be said.
+    for (const key of ['countdown3', 'countdown2'] as const) {
+      await Promise.all([this.line(key, {}, true), this.pause(COUNTDOWN_MS)]);
+      if (!live()) return;
+    }
+    await this.line('countdown1', {}, true);
+    if (!live()) return;
+    this.buzz();
+    const abort = new AbortController();
+    session.abort = abort;
+    let result: RecordResult | null;
+    try { result = await this.driver.record(abort.signal); } catch { result = null; }
+    const recording = result?.kind === 'recorded' && result.recording ? result.recording : null;
+    // A recording made for a reply that was stopped, reset or interrupted is never sent.
+    if (!live() || abort.signal.aborted) { if (recording) this.discard(recording); return; }
+    session.abort = null;
+    if (recording) {
+      this.buzz();
+      if (session.recording) this.discard(session.recording);
+      session.recording = recording;
+      this.run({ kind: 'send', session });
+    } else if (result?.kind === 'no-speech') {
+      this.buzz();
+      if (session.retried) this.tell('nothingSent', {}, () => this.next());
+      else this.run(ask({ kind: 'noSpeech', session }));
+    } else if (result?.kind === 'aborted') {
+      this.run(ask({ kind: 'interruptedReply', session }));
+    } else {
+      this.tell('nothingSent', {}, () => this.next());
+    }
+  }
+
+  // Transcribes once, then sends. Never rejects.
+  private async deliver(session: Session): Promise<Outcome> {
+    try {
+      if (!session.reply) {
+        const recording = session.recording;
+        if (!recording) return 'failed';
+        const language = this.driver.language();
+        let heard: { text?: unknown; language?: unknown } | null = null;
+        try { heard = await this.using(session, () => this.driver.transcribe(recording, language)); } catch { heard = null; }
+        if (session.closed) return 'closed';
+        // Without a transcript the recording is still sent.
+        const text = typeof heard?.text === 'string' ? heard.text : '';
+        if (isCancel(text)) return 'cancelled';
+        const spoken = typeof heard?.language === 'string' && heard.language && text ? heard.language : language;
+        session.reply = { clientId: this.driver.newId(), recording, text, language: spoken };
+      }
+      const reply = session.reply;
+      if (session.closed) return 'closed';
+      await this.using(session, () => this.driver.send(session.contact.id, reply));
+      return 'sent';
+    } catch (error) {
+      if (session.closed) return 'closed';
+      return contactGone(error) ? 'gone' : 'failed';
+    }
+  }
+
+  private delivered(session: Session, outcome: Outcome) {
+    const name = nameOf(session.contact);
+    switch (outcome) {
+      case 'sent': this.tell('sent', { name }, () => this.next()); return;
+      case 'cancelled': this.tell('cancelled', {}, () => this.next()); return;
+      case 'gone': this.tell('contactGone', { name }, () => this.end()); return;
+      case 'failed': this.run(ask({ kind: 'notSent', session })); return;
+      case 'closed': return;
+    }
+  }
+
+  // A driver call that reads the recording; it is not deleted until the call settles.
+  private async using<T>(session: Session, call: () => Promise<T>): Promise<T> {
+    session.using++;
+    try { return await call(); } finally {
+      session.using--;
+      if (session.closed) this.release(session);
+    }
+  }
+
+  // Leaving the session's steps closes it: the recording is discarded and nothing more is sent.
+  private enter(step: Step | null) {
+    const session = sessionOf(step);
+    const previous = this.session;
+    this.session = session;
+    if (previous && previous !== session) this.close(previous);
+  }
+
+  private close(session: Session) {
+    if (session.closed) return;
+    session.closed = true;
+    try { session.abort?.abort(); } catch { /* the recorder still stops at its cap */ }
+    session.abort = null;
+    this.release(session);
+  }
+
+  private release(session: Session) {
+    if (session.using > 0 || !session.recording) return;
+    const recording = session.recording;
+    session.recording = null;
+    this.discard(recording);
+  }
+
+  private discard(recording: Recording) {
+    try { this.driver.discard(recording); } catch { /* nothing else can be done with it */ }
+  }
+
+  private buzz() {
+    try { this.driver.buzz(); } catch { /* the countdown was spoken */ }
+  }
+
+  private pause(ms: number): Promise<void> {
+    try { return Promise.resolve(this.driver.wait(ms)).then(() => {}, () => {}); } catch { return Promise.resolve(); }
+  }
 
   private next() {
     const item = this.queue.shift();
@@ -157,12 +327,14 @@ export class MessageFlow {
 
   private end() {
     this.generation++;
+    this.enter(null);
     this.step = null;
     this.queue = [];
     this.timer = null;
   }
 
   private run(step: Step) {
+    this.enter(step);
     this.step = step;
     this.timer = null;
     if (!this.warning) this.execute();
@@ -213,6 +385,15 @@ export class MessageFlow {
         return;
       case 'reply': this.reply(step.contact); return;
       case 'compose': this.compose(step.contact); return;
+      case 'record':
+        void this.take(step.session, generation).catch(() => {
+          if (generation === this.generation || this.session === step.session) this.end();
+        });
+        return;
+      case 'send':
+        step.result ??= this.deliver(step.session);
+        void step.result.then(outcome => proceed(() => this.delivered(step.session, outcome)));
+        return;
       case 'paused': return;
     }
   }
@@ -243,6 +424,7 @@ export class MessageFlow {
         const contact = question.contacts[question.index];
         return ['confirmWhich', { name: nameOf(contact), email: contact.email }];
       }
+      case 'noSpeech': case 'interruptedReply': case 'notSent': return [question.kind, {}];
     }
   }
 
@@ -271,7 +453,18 @@ export class MessageFlow {
         if (yes) this.run({ kind: 'compose', contact: contacts[index] });
         else if (index + 1 < contacts.length) this.run(ask({ kind: 'confirmWhich', contacts, index: index + 1 }));
         else this.tell('nothingSent', {}, () => this.next());
+        return;
       }
+      case 'noSpeech': case 'interruptedReply': {
+        const { session } = question;
+        if (!yes) { this.next(); return; }
+        if (question.kind === 'noSpeech') session.retried = true;
+        this.run({ kind: 'record', session });
+        return;
+      }
+      case 'notSent':
+        // The same recording and ID, so the server never keeps it twice.
+        if (yes) this.run({ kind: 'send', session: question.session }); else this.next();
     }
   }
 
@@ -291,6 +484,13 @@ export class MessageFlow {
   private resumable(step: Step): Step {
     if (step.kind === 'read' || step.kind === 'paused') return ask(this.reoffer(step.group, step.index));
     if (step.kind === 'ask') return { ...step, repeated: false };
+    // The recording is dropped; the user is asked whether to record again.
+    if (step.kind === 'record') {
+      const { session } = step;
+      try { session.abort?.abort(); } catch { /* checked again when the recorder settles */ }
+      session.abort = null;
+      return ask({ kind: 'interruptedReply', session });
+    }
     return step;
   }
 
@@ -337,10 +537,13 @@ export class MessageFlow {
     const known = matchContacts(target.name, this.inbox?.contacts ?? []).length > 0;
     if (!known && (!target.explicit || target.unlikely)) return false;
     this.queue = [];
+    const before = matchContacts(target.name, this.inbox?.contacts ?? []);
     this.run(this.work(() => this.driver.inbox(), inbox => {
       this.inbox = inbox;
-      const matches = matchContacts(target.name, inbox.contacts);
-      if (!matches.length) this.tell('noContact', { name: target.name }, () => this.end());
+      const matches = matchContacts(target.name, accepted(inbox.contacts));
+      // Someone who removed the contact since the last poll.
+      if (!matches.length && before.length === 1) this.tell('contactGone', { name: nameOf(before[0]) }, () => this.end());
+      else if (!matches.length) this.tell('noContact', { name: target.name }, () => this.end());
       else if (matches.length === 1) this.run({ kind: 'compose', contact: matches[0] });
       else this.run(ask({ kind: 'confirmWhich', contacts: matches, index: 0 }));
     }));
@@ -372,15 +575,18 @@ export class MessageFlow {
     this.run({ kind: 'tell', key, values, then });
   }
 
-  // Sora's own lines, in the phone's language.
-  private line(key: MessageKey, values: Values = {}) {
-    const language = this.driver.language();
-    return this.speak(messageText(key, language, values), speechLanguage(language), Boolean(values.name || values.email || values.list));
+  // Sora's own lines, in the phone's language. `local` lines are said on the device, on time.
+  private line(key: MessageKey, values: Values = {}, local = false) {
+    try {
+      const language = this.driver.language();
+      return this.speak(messageText(key, language, values), speechLanguage(language), Boolean(values.name || values.email || values.list), local);
+    } catch { return Promise.resolve(false); }
   }
 
-  private speak(text: string, language: string, isPrivate: boolean): Promise<boolean> {
+  private speak(text: string, language: string, isPrivate: boolean, local = false): Promise<boolean> {
+    const options = { ...(local ? { local: true } : {}), ...(isPrivate ? { private: true } : {}) };
     try {
-      return this.driver.say(text, language, isPrivate ? { private: true } : {}).then(completed => completed === true, () => false);
+      return this.driver.say(text, language, options).then(completed => completed === true, () => false);
     } catch { return Promise.resolve(false); }
   }
 
