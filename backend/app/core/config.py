@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     s3_secret_key: SecretStr = SecretStr("rustfsadmin")
     frame_retention_hours: int = Field(default=24, ge=1, le=168)
     cleanup_interval_seconds: int = Field(default=60, ge=1)
+    message_retention_days: int = Field(default=30, ge=1, le=365)
     max_upload_mb: int = Field(default=15, ge=1, le=100)
     max_image_pixels: int = Field(default=20_000_000, ge=1000)
     max_image_side: int = Field(default=1920, ge=320, le=4096)
