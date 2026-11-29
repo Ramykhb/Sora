@@ -7,6 +7,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 const { VoiceLevelMeter } = require('../src/lib/voice-level.ts');
 const { voiceCommand, voiceInput, VoiceAudioGate } = require('../src/lib/voice-commands.ts');
 const { SpeechController } = require('../src/lib/speech-policy.ts');
+const { HostedFlow } = require('../src/lib/message-host.ts');
 
 test('only a wake-prefixed start-stream command controls the app', () => {
   for (const phrase of ['Hey Sora, start stream!', 'HEY SORA START THE STREAM', 'hey sora start stream please']) assert.equal(voiceCommand(phrase), 'start-stream');
@@ -100,17 +101,35 @@ test('listening stays paused until every audio user releases it', () => {
 const providerSource = ts.transpileModule(fs.readFileSync(require.resolve('../src/providers/voice-commands.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
 function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en' } = {}) {
   const effects = [], cleanups = [], listeners = new Map(), navigation = [], starts = [], spoken = [], spokenLanguages = [], statuses = [], timers = new Map();
+  const speaking = [], appListeners = [], events = [];
   const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, language };
   const preferenceUpdates = [];
   const sosCalls = [];
   const gate = new VoiceAudioGate();
   const meter = new VoiceLevelMeter();
-  const appState = { currentState: 'active', addEventListener: () => ({ remove() {} }) };
+  const appState = { currentState: 'active', addEventListener: (_, fn) => { appListeners.push(fn); return { remove() {} }; } };
   let imports = 0, aborts = 0, stops = 0, speechStops = 0, now = 10000;
   const speech = new SpeechController({
-    async stop() { speechStops++; },
-    speak(text, options) { spoken.push(text); spokenLanguages.push(options.language); },
+    async stop() { speechStops++; events.push('speech-stop'); },
+    speak(text, options) { spoken.push(text); spokenLanguages.push(options.language); speaking.push(options); },
   });
+  // The real message flow, with a fake device side.
+  const messages = { inbox: { requests: [], contacts: [], messages: [] }, waits: [], records: [], sayOptions: [], inboxCalls: 0 };
+  let flow, flowOptions;
+  const messageDriver = {
+    language: () => language,
+    canSpeak: () => flowOptions.canSpeak(),
+    say(text, lang, options) { messages.sayOptions.push(options); return speech.say(text, lang, options); },
+    wait: ms => new Promise(resolve => messages.waits.push({ ms, resolve })),
+    buzz() {},
+    async inbox() { messages.inboxCalls++; return messages.inbox; },
+    async markHeard() {}, async accept() {}, async decline() {},
+    record: signal => new Promise(resolve => messages.records.push({ signal, resolve })),
+    async transcribe() { return { text: 'On my way', language: 'en' }; },
+    async send() {},
+    discard() {},
+    newId: () => 'message-id',
+  };
   const recognizer = {
     isRecognitionAvailable: () => true,
     requestPermissionsAsync: () => permissionPromise || Promise.resolve({ granted }),
@@ -139,6 +158,8 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
       if (name === '@/lib/emergency') return { shareSOSLocation: async () => { sosCalls.push(true); return 'Your location email was submitted to your SOS contact.'; } };
       if (name === '@/lib/voice-level') return { voiceLevel: meter };
       if (name === '@/lib/voice-commands') return { voiceAudioGate: gate, voiceInput };
+      if (name === '@/lib/message-intent') return require('../src/lib/message-intent.ts');
+      if (name === '@/hooks/use-message-flow') return { useMessageFlow(options) { flowOptions = options; flow ??= new HostedFlow(messageDriver, () => events.push('reset')); return flow; } };
       if (name === '@/lib/voice-language') return { ...require('../src/lib/voice-language.ts'), voiceLanguage: () => 'en' };
       if (name === '@/lib/speech') return { speech };
       if (name === '@/lib/server-speech') return { serverSpeech: { configure: () => () => {} } };
@@ -150,6 +171,11 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
   effects.forEach(fn => { const cleanup = fn(); if (cleanup) cleanups.push(cleanup); });
   return {
     navigation, starts, spoken, spokenLanguages, statuses, sosCalls, gate, appState, view, imports, preferenceUpdates, preferences, meter, speech,
+    flow, flowOptions, messages, events, speaking,
+    // Ends the speech playing now, as if it was said to the end.
+    finishSpeech() { const options = speaking.at(-1); speaking.length = 0; options?.onDone?.(); },
+    appChange: state => { appState.currentState = state; appListeners.forEach(fn => fn(state)); },
+    advance(ms) { now += ms; },
     get stops() { return stops; },
     get speechStops() { return speechStops; },
     get aborts() { return aborts; },
@@ -1111,4 +1137,173 @@ test('reconnection checks for closure missed while disconnected', async () => {
   const app = await voiceStartCamera(true, { active: true, serverSessionStatus: 'closed', event: { type: 'ready' } });
   assert.ok(app.requests.some(request => request[0] === '/sessions/voice-session'));
   assert.ok(app.sessionUpdates.includes(null));
+});
+
+const sam = { id: 'contact-sam', user_id: 'user-sam', display_name: 'Sam Haddad', nickname: '', email: 'sam@example.com', status: 'accepted', incoming: false, unread: 1 };
+const note = { id: 'message-1', contact_id: sam.id, sender_id: sam.user_id, sender_name: 'Sam Haddad', text: 'I will be home at seven tonight', language: 'en', has_audio: false, outgoing: false, created_at: '2026-11-30T10:00:00Z', heard_at: null, replied_at: null };
+async function listening(options) {
+  const app = mount(options);
+  await flush(); app.tick(); app.emit('start');
+  return app;
+}
+const final = (app, transcript, alternatives = []) => app.emit('result', { results: [{ transcript }, ...alternatives.map(value => ({ transcript: value }))], isFinal: true });
+const partial = (app, transcript) => app.emit('result', { results: [{ transcript }], isFinal: false });
+async function announce(app) {
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [note] };
+  app.flow.offer(app.messages.inbox); await flush();
+  assert.equal(app.spoken.at(-1), 'You have a message from Sam Haddad. Do you want to hear it?');
+  app.finishSpeech(); await flush();
+}
+async function countdown(app) {
+  for (let i = 0; i < 5; i++) {
+    app.finishSpeech();
+    app.messages.waits.filter(wait => wait.ms === 1000).forEach(wait => wait.resolve());
+    await flush(); await flush();
+  }
+}
+
+test('a yes to a message announcement reaches the flow before questions and commands', async () => {
+  const app = await listening(), questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'Unused', language: 'en' }; });
+  await announce(app);
+  final(app, 'yes'); await flush();
+  assert.equal(app.spoken.at(-1), note.text);
+  assert.deepEqual(app.messages.sayOptions.at(-1), { private: true });
+  assert.deepEqual(questions, []);
+  app.cleanup();
+});
+
+test('a wake-prefixed message request starts a message without the camera, questions or a stream command', async () => {
+  const app = await listening({ questionsEnabled: false });
+  app.view.props.value.registerStream(async () => 'Unexpected', () => true);
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [] };
+  app.flow.offer(app.messages.inbox);
+  final(app, 'Hey Sora, send a message to Sam', ['Hey Sora start stream']); await flush(); await flush();
+  assert.equal(app.navigation.length, 0);
+  assert.equal(app.messages.inboxCalls, 1);
+  assert.equal(app.spoken.at(-1), 'OK. Speak your message for Sam Haddad after the countdown.');
+  assert.equal(app.spoken.some(text => /not available/.test(text)), false);
+  app.cleanup();
+});
+
+test('a partial answer keeps the message question waiting', async () => {
+  const app = await listening();
+  await announce(app);
+  const timers = () => app.messages.waits.filter(wait => wait.ms === 8000).length;
+  assert.equal(timers(), 1);
+  partial(app, 'ye');
+  assert.equal(timers(), 2);
+  app.cleanup();
+});
+
+test('stop speaking ends a reading and holds new announcements for about 30 seconds', async () => {
+  const app = await listening();
+  await announce(app);
+  final(app, 'yes'); await flush();
+  const stops = app.speechStops;
+  final(app, 'stop speaking'); await flush();
+  assert.equal(app.flow.active, false);
+  assert.ok(app.speechStops > stops);
+  app.advance(5000);
+  assert.equal(app.flowOptions.canSpeak(), false);
+  app.advance(26000);
+  assert.equal(app.flowOptions.canSpeak(), true);
+  app.cleanup();
+});
+
+test('messages wait for the recognizer, other speech, recording, the user, questions and mute', async () => {
+  const app = mount();
+  let resolve;
+  app.view.props.value.registerQuestions(() => new Promise(done => { resolve = done; }));
+  await flush(); app.tick();
+  const can = () => app.flowOptions.canSpeak();
+  assert.equal(can(), false, 'the recognizer is not listening yet');
+  app.emit('start');
+  assert.equal(can(), true);
+  const playback = app.gate.playback('An answer.');
+  assert.equal(can(), false, 'other speech');
+  playback();
+  assert.equal(can(), false, 'right after other speech');
+  app.advance(2000);
+  assert.equal(can(), true);
+  const recording = app.gate.suspend();
+  assert.equal(can(), false, 'a question recording');
+  recording(); app.advance(2000);
+  partial(app, 'what is');
+  assert.equal(can(), false, 'the user is speaking');
+  final(app, 'what is ahead'); await flush();
+  app.advance(2000);
+  assert.equal(can(), false, 'a question is in flight');
+  resolve({ answer: 'A door.', language: 'en' }); await flush();
+  assert.equal(can(), true);
+  await app.speech.setMuted(true);
+  assert.equal(can(), false, 'muted');
+  app.cleanup();
+});
+
+test('a safety warning holds message announcements until it ends', async () => {
+  const app = await listening();
+  void app.speech.alert('car', 'Car ahead.', 'en', new Date(Date.now() + 60000).toISOString()); await flush();
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [note] };
+  app.flow.offer(app.messages.inbox); await flush();
+  assert.equal(app.spoken.at(-1), 'Car ahead.');
+  app.finishSpeech(); await flush();
+  app.flow.offer(app.messages.inbox); await flush();
+  assert.equal(app.spoken.at(-1), 'You have a message from Sam Haddad. Do you want to hear it?');
+  app.cleanup();
+});
+
+test('leaving the app ends the message conversation', async () => {
+  const app = await listening();
+  await announce(app);
+  assert.equal(app.flow.active, true);
+  app.appChange('background');
+  assert.equal(app.flow.active, false);
+  app.cleanup();
+});
+
+test('signing out stops speech, then drops the message conversation', async () => {
+  const app = await listening();
+  await announce(app);
+  app.cleanup();
+  assert.deepEqual(app.events.slice(-2), ['speech-stop', 'reset']);
+  assert.equal(app.flow.active, false);
+});
+
+test('an echo of the message being read does not cut it off, while the user still can', async () => {
+  const app = await listening();
+  await announce(app);
+  final(app, 'yes'); await flush();
+  const release = app.gate.playback('Unrelated playback.');
+  const stops = app.speechStops;
+  partial(app, 'be home at seven tonight'); await flush();
+  assert.equal(app.speechStops, stops);
+  partial(app, 'what time is it'); await flush();
+  assert.ok(app.speechStops > stops);
+  release(); app.cleanup();
+});
+
+test('contact names and message phrases help the recognizer', async () => {
+  const app = await listening();
+  app.flow.names = ['Sammy', 'Sam Haddad'];
+  app.emit('end'); app.tick();
+  const strings = app.starts.at(-1).contextualStrings;
+  for (const phrase of ['Sammy', 'Sam Haddad', 'Send a message to', 'Read my messages', 'Lis mes messages', 'اقرأ رسائلي', 'Hey Sora']) assert.ok(strings.includes(phrase), phrase);
+  app.cleanup();
+});
+
+test('handing the microphone to the reply recorder does not cancel the recording', async () => {
+  const app = await listening();
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [] };
+  app.flow.offer(app.messages.inbox);
+  final(app, 'send a message to Sam'); await flush(); await flush();
+  await countdown(app);
+  assert.equal(app.messages.records.length, 1);
+  const release = app.gate.suspend();
+  assert.equal(app.messages.records[0].signal.aborted, false);
+  assert.equal(app.flow.active, true);
+  release();
+  app.appChange('background');
+  assert.equal(app.messages.records[0].signal.aborted, true);
+  app.cleanup();
 });

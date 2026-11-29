@@ -165,6 +165,16 @@ export class MessageFlow {
     if (this.timer && !this.warning) this.startTimer(this.timer);
   }
 
+  // Most likely the message being read, heard through the speaker; not a command. The app
+  // uses it to keep reading instead of stopping for what may be its own voice.
+  isEcho(transcript: string): boolean {
+    const text = transcript.trim();
+    const step = this.step;
+    if (!text || !step || voiceInput(text)?.kind === 'command') return false;
+    if (step.kind === 'read' || step.kind === 'paused') return echoes(text, step.group);
+    return step.kind === 'ask' && step.question.kind === 'askReply' && this.spoken !== step && echoes(text, step.question.group);
+  }
+
   interrupt(finished: Promise<void>) {
     const warning = {};
     this.warning = warning;

@@ -1263,3 +1263,21 @@ test('starting a reply never throws, even when speech does', async () => {
   await flush();
   assert.equal(h.records.length, 1);
 });
+
+test('the app can tell an echo of the message being read from the user speaking', async () => {
+  const h = setup();
+  assert.equal(h.flow.isEcho('See you at six'), false, 'nothing is being read');
+  h.flow.offer(inboxOf([sam], [message('m1', 'sam', 'See you at six near the station.', 1)]));
+  assert.equal(h.flow.isEcho('see you at six'), false, 'the announcement is not the message');
+  await h.done();
+  await h.hear('yes');
+  assert.equal(h.flow.isEcho('see you at six near'), true);
+  assert.equal(h.flow.isEcho('what time is it'), false);
+  assert.equal(h.flow.isEcho('stop speaking'), false, 'a command is never an echo');
+  assert.equal(h.flow.isEcho('  '), false);
+  // Until the reply question is said, the message's words are still its echo.
+  await h.done();
+  assert.equal(h.flow.isEcho('near the station'), true);
+  await h.done();
+  assert.equal(h.flow.isEcho('near the station'), false, 'after the question, it is an answer');
+});
