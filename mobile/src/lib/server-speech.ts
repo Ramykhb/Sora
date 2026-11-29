@@ -24,7 +24,7 @@ export const serverSpeech = {
     dispose = undefined;
     cleanup?.();
   },
-  async speak(text: string, callbacks: Callbacks, beforePlay: () => Promise<void> = async () => {}, language = 'ar'): Promise<boolean> {
+  async speak(text: string, callbacks: Callbacks, beforePlay: () => Promise<void> = async () => {}, language = 'ar', isPrivate = false): Promise<boolean> {
     if (!client) return false;
     const api = client;
     serverSpeech.stop();
@@ -101,7 +101,8 @@ export const serverSpeech = {
       try {
         const response = await api.response('/speech/stream', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, language }), signal: controller.signal,
+          // "local" keeps private text on the server's own voices, away from cloud models.
+          body: JSON.stringify({ text, language, ...(isPrivate ? { provider: 'local' } : {}) }), signal: controller.signal,
         }, streamingFetch);
         if (settled || current !== generation) return;
         const reader = response.body?.getReader();

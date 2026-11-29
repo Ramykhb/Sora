@@ -197,3 +197,189 @@ test('route display and cursor controls still work when voice is muted', async (
   assert.equal(speech.getRoutePlayback().full, true);
   assert.equal(spoken.length, 0);
 });
+
+const soon = () => new Date(Date.now() + 2000).toISOString();
+const flush = () => new Promise(resolve => setImmediate(resolve));
+// Reports a promise's value without waiting for it.
+function watch(promise) {
+  const state = { settled: false, value: undefined };
+  promise.then(value => { state.settled = true; state.value = value; });
+  return state;
+}
+
+test('say resolves true only after the driver finishes naturally, and passes its options', async () => {
+  const { speech, spoken } = setup();
+  const result = watch(speech.say('A message.', 'en', { local: true, private: true }));
+  await flush();
+  assert.equal(result.settled, false);
+  assert.equal(spoken[0].options.language, 'en');
+  assert.equal(spoken[0].options.local, true);
+  assert.equal(spoken[0].options.private, true);
+  spoken[0].options.onDone();
+  await flush();
+  assert.equal(result.value, true);
+});
+
+for (const [name, end] of [
+  ['stopped', options => options.onStopped()],
+  ['failed', options => options.onError(new Error('Audio unavailable'))],
+]) {
+  test(`say resolves false when playback is ${name}`, async () => {
+    const { speech, spoken } = setup();
+    const result = speech.say('A message.', 'en');
+    await flush();
+    end(spoken[0].options);
+    assert.equal(await result, false);
+  });
+}
+
+test('say resolves false when the driver throws or cannot stop', async () => {
+  const { speech, driver } = setup();
+  driver.speak = async () => { throw new Error('Audio unavailable'); };
+  assert.equal(await speech.say('A message.', 'en'), false);
+  driver.stop = async () => { throw new Error('Audio unavailable'); };
+  assert.equal(await speech.say('A message.', 'en'), false);
+});
+
+test('stop resolves say as false even when the driver never calls back or returns', async () => {
+  const { speech, spoken, driver } = setup();
+  const record = driver.speak;
+  driver.speak = (text, options) => { record(text, options); return new Promise(() => {}); };
+  const result = watch(speech.say('A message.', 'en'));
+  await flush();
+  await speech.stop();
+  await flush();
+  assert.equal(result.value, false);
+  spoken[0].options.onDone();
+  await flush();
+  assert.equal(result.value, false);
+});
+
+for (const [name, replace] of [
+  ['another say', speech => { void speech.say('Next.', 'en'); }],
+  ['an answer', speech => speech.answer('An answer.', 'en')],
+  ['a warning', speech => speech.alert('replace', 'Obstacle.', 'en', soon())],
+  ['muting', speech => speech.setMuted(true)],
+]) {
+  test(`say resolves false when replaced by ${name}`, async () => {
+    const { speech, spoken } = setup();
+    const result = watch(speech.say('A message.', 'en'));
+    await flush();
+    await replace(speech);
+    await flush();
+    assert.equal(result.value, false);
+    spoken[0].options.onDone();
+    await flush();
+    assert.equal(result.value, false);
+  });
+}
+
+test('say preempts like an answer without touching repeat history or route progress', async () => {
+  const { speech, spoken } = setup();
+  let interruptions = 0;
+  speech.registerInterruptor(() => interruptions++);
+  await speech.answer('An answer.', 'en');
+  speech.rememberAnswer('An answer.', 'en');
+  const message = 'Meet me. Walking directions from Google Maps:\n1. Left.\n2. Right.';
+  const result = speech.say(message, 'en');
+  await flush();
+  assert.equal(interruptions, 2);
+  assert.equal(spoken.at(-1).text, message);
+  assert.equal(speech.getRoutePlayback(), null);
+  spoken.at(-1).options.onDone();
+  assert.equal(await result, true);
+  await speech.repeatLastAnswer();
+  assert.equal(spoken.at(-1).text, 'An answer.');
+});
+
+test('say replaced while the driver is still stopping never speaks', async () => {
+  const { speech, spoken, driver } = setup();
+  const releases = [];
+  driver.stop = () => new Promise(resolve => releases.push(resolve));
+  const result = speech.say('A message.', 'en');
+  const stopping = speech.stop();
+  releases.forEach(release => release());
+  assert.equal(await result, false);
+  await stopping;
+  assert.equal(spoken.length, 0);
+});
+
+test('say is silent and false while muted and during a warning', async () => {
+  const { speech, spoken } = setup();
+  await speech.setMuted(true);
+  assert.equal(await speech.say('A message.', 'en'), false);
+  await speech.setMuted(false);
+  await speech.alert('warning', 'Obstacle.', 'en', soon());
+  let interruptions = 0;
+  speech.registerInterruptor(() => interruptions++);
+  assert.equal(await speech.say('A message.', 'en'), false);
+  assert.equal(interruptions, 0);
+  assert.deepEqual(spoken.map(item => item.text), ['Obstacle.']);
+});
+
+for (const [name, end] of [
+  ['finishes', (speech, options) => options.onDone()],
+  ['fails', (speech, options) => options.onError(new Error('Audio unavailable'))],
+  ['is stopped', speech => speech.stop()],
+  ['is replaced by a newer warning', speech => speech.alert('newer', 'Door.', 'en', soon())],
+]) {
+  test(`alert subscribers learn when a warning ${name}`, async () => {
+    const { speech, spoken } = setup();
+    const warnings = [];
+    speech.subscribeAlert(finished => warnings.push(watch(finished.then(() => true))));
+    await speech.alert('warning', 'Obstacle.', 'en', soon());
+    await flush();
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].settled, false);
+    await end(speech, spoken[0].options);
+    await flush();
+    assert.equal(warnings[0].settled, true);
+  });
+}
+
+test('speech can resume as soon as a warning has finished', async () => {
+  const { speech, spoken } = setup();
+  let resumed;
+  speech.subscribeAlert(finished => { resumed = finished.then(() => speech.say('Again.', 'en')); });
+  await speech.alert('warning', 'Obstacle.', 'en', soon());
+  spoken[0].options.onDone();
+  await flush();
+  assert.equal(spoken.at(-1).text, 'Again.');
+  spoken.at(-1).options.onDone();
+  assert.equal(await resumed, true);
+});
+
+test('alert subscribers hear about warnings as they start, never about suppressed ones', async () => {
+  const { speech, driver } = setup();
+  let heard = 0;
+  const unsubscribe = speech.subscribeAlert(() => heard++);
+  await speech.alert('old', 'Old.', 'en', new Date(Date.now() - 1).toISOString());
+  await speech.setMuted(true);
+  await speech.alert('muted', 'Muted.', 'en', soon());
+  await speech.setMuted(false);
+  assert.equal(heard, 0);
+  let release;
+  driver.stop = () => new Promise(resolve => { release = resolve; });
+  const pending = speech.alert('one', 'Once.', 'en', soon());
+  assert.equal(heard, 1);
+  release(); await pending;
+  await speech.alert('one', 'Once.', 'en', soon());
+  assert.equal(heard, 1);
+  unsubscribe();
+  driver.stop = async () => {};
+  await speech.alert('two', 'Twice.', 'en', soon());
+  assert.equal(heard, 1);
+});
+
+test('a warning that never plays still finishes for its subscribers', async t => {
+  const { speech, driver } = setup();
+  const warnings = [];
+  speech.subscribeAlert(finished => warnings.push(watch(finished.then(() => true))));
+  driver.speak = async () => { throw new Error('Audio unavailable'); };
+  await assert.rejects(speech.alert('broken', 'Obstacle.', 'en', soon()), /Audio unavailable/);
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+  driver.stop = async () => { t.mock.timers.tick(5000); };
+  await speech.alert('late', 'Obstacle.', 'en', new Date(12000).toISOString());
+  await flush();
+  assert.deepEqual(warnings.map(warning => warning.settled), [true, true]);
+});

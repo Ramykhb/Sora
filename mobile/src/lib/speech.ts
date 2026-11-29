@@ -39,10 +39,26 @@ export const speech = new SpeechController({
         }
       })();
       const language = options.language.toLowerCase().split('-')[0];
+      const findArabicVoice = async () => {
+        const voices = await Speech.getAvailableVoicesAsync().catch(() => []);
+        const preferred = options.language.toLowerCase();
+        return voices.filter(voice => /^ar(?:[-_]|$)/i.test(voice.language)).sort((a, b) =>
+          Number(b.language.toLowerCase() === preferred) - Number(a.language.toLowerCase() === preferred)
+          || Number(b.quality === Speech.VoiceQuality.Enhanced) - Number(a.quality === Speech.VoiceQuality.Enhanced)
+        )[0];
+      };
       let deviceVoice: Speech.Voice | undefined;
+      // Local speech stays on the phone, unless the phone cannot speak Arabic.
+      if (options.local && language === 'ar') {
+        deviceVoice = await findArabicVoice();
+        if (generation !== audioGeneration) { done(); return; }
+      }
+      const useServer = options.local
+        ? language === 'ar' && !deviceVoice
+        : language === 'ar' || (!options.urgent && (language === 'en' || language === 'fr'));
       // Answers use the server's natural voice. Urgent French and English warnings
       // stay on the phone voice so that they never wait for the network.
-      if (language === 'ar' || (!options.urgent && (language === 'en' || language === 'fr'))) {
+      if (useServer) {
         const callbacks = {
           onDone: () => done(options.onDone),
           onError: (error: Error) => done(() => options.onError?.(error)),
@@ -56,27 +72,20 @@ export const speech = new SpeechController({
           return;
         }
         let handled = false;
-        try { handled = await serverSpeech.speak(speechText(text, options.language), callbacks, prepareAudio, language); }
+        try { handled = await serverSpeech.speak(speechText(text, options.language), callbacks, prepareAudio, language, options.private); }
         catch { /* A failure before playback may still use the device voice. */ }
         if (generation !== audioGeneration) { done(); return; }
         if (handled) return;
       }
-      if (language === 'ar') {
-        const callbacks = {
-          onDone: () => done(options.onDone),
-          onError: (error: Error) => done(() => options.onError?.(error)),
-        };
-        const voices = await Speech.getAvailableVoicesAsync().catch(() => []);
+      if (language === 'ar' && !deviceVoice) {
+        deviceVoice = await findArabicVoice();
         if (generation !== audioGeneration) { done(); return; }
-        const preferred = options.language.toLowerCase();
-        deviceVoice = voices.filter(voice => /^ar(?:[-_]|$)/i.test(voice.language)).sort((a, b) =>
-          Number(b.language.toLowerCase() === preferred) - Number(a.language.toLowerCase() === preferred)
-          || Number(b.quality === Speech.VoiceQuality.Enhanced) - Number(a.quality === Speech.VoiceQuality.Enhanced)
-        )[0];
         if (!deviceVoice) {
           await prepareAudio();
           if (generation !== audioGeneration) { done(); return; }
-          arabicRecordings.speak('unavailable', callbacks);
+          // The recording replaces the text, so it ends as a failure: the text was never voiced.
+          const unvoiced = (error = new Error('Arabic speech is unavailable')) => done(() => options.onError?.(error));
+          arabicRecordings.speak('unavailable', { onDone: () => unvoiced(), onError: unvoiced });
           return;
         }
       }

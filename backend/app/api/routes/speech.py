@@ -26,7 +26,8 @@ async def synthesis(request: SpeechRequest, user: User = Depends(current_user)):
     if request.provider == "gemini" and (request.language != "ar" or not settings.gemini_tts_enabled):
         raise BackendError("Gemini Arabic speech is not enabled", 503, "tts_unavailable")
     audio = await asyncio.to_thread(
-        synthesize, request.text, request.language, request.provider == "fast", str(user.id)
+        synthesize, request.text, request.language, request.provider == "fast", str(user.id),
+        request.provider == "local",
     )
     return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
@@ -42,10 +43,13 @@ async def _started(source):
 
 @router.post("/stream")
 async def streamed_synthesis(request: SpeechRequest, user: User = Depends(current_user)):
-    gemini = request.language == "ar" and settings.gemini_tts_enabled
+    private = request.provider == "local"
+    gemini = request.language == "ar" and settings.gemini_tts_enabled and not private
     if not settings.supertonic_enabled and not gemini:
         raise BackendError("Streamed speech is not enabled", 503, "tts_unavailable")
-    text = UNKNOWN[request.language] if blocked_text(request.text) else request.text
+    # Private text is someone's message, read as written; the filter is for assistant answers.
+    blocked = not private and blocked_text(request.text)
+    text = UNKNOWN[request.language] if blocked else request.text
     started = None
     if settings.supertonic_enabled:
         try:

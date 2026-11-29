@@ -177,3 +177,13 @@ test('a long answer keeps streaming while frames keep arriving, and times out wh
   t.mock.timers.tick(22000);
   assert.equal(errors, 1);
 });
+
+test('private text asks the server to keep it away from cloud voices', async () => {
+  const app = setup();
+  app.speech.configure(app.api);
+  const pending = app.speech.speak('مرحبا', {}, undefined, 'ar', true);
+  await flush(); app.send(audio);
+  assert.equal(await pending, true);
+  assert.deepEqual(JSON.parse(app.requests[0].options.body), { text: 'مرحبا', language: 'ar', provider: 'local' });
+  app.speech.stop();
+});

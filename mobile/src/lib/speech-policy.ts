@@ -8,9 +8,11 @@ export function parseWalkingRoute(text: string) {
 }
 export type RoutePlayback = { text: string; language: string; route: NonNullable<ReturnType<typeof parseWalkingRoute>>; index: number; full: boolean };
 
+// local: use the phone voice. private: never let a cloud model hear the text.
+type SayOptions = { local?: boolean; private?: boolean };
 type Driver = {
   stop: () => Promise<void>;
-  speak: (text: string, options: { language: string; urgent?: boolean; dynamicAlert?: boolean; onDone?: () => void; onStopped?: () => void; onError?: (error: Error) => void }) => void | Promise<void>;
+  speak: (text: string, options: SayOptions & { language: string; urgent?: boolean; dynamicAlert?: boolean; onDone?: () => void; onStopped?: () => void; onError?: (error: Error) => void }) => void | Promise<void>;
 };
 
 // Shared by automatic answers and obstacle alerts. No device APIs in this policy.
@@ -20,6 +22,7 @@ export class SpeechController {
   private urgent = false;
   private seen = new Set<string>();
   private interruptors = new Set<() => void>();
+  private alertListeners = new Set<(finished: Promise<void>) => void>();
   private lastAnswer: { text: string; language: string } | null = null;
   private lastDirections: { text: string; language: string } | null = null;
   private routePlayback: RoutePlayback | null = null;
@@ -87,6 +90,11 @@ export class SpeechController {
     this.interruptors.add(callback);
     return () => { this.interruptors.delete(callback); };
   }
+  // Told as each warning starts; `finished` resolves when it ends or is stopped.
+  subscribeAlert(listener: (finished: Promise<void>) => void) {
+    this.alertListeners.add(listener);
+    return () => { this.alertListeners.delete(listener); };
+  }
   async stop() {
     this.generation++;
     this.urgent = false;
@@ -108,6 +116,24 @@ export class SpeechController {
     await this.driver.stop();
     if (generation === this.generation) await this.driver.speak(text, { language, ...(onDone ? { onDone, onStopped: onDone, onError: onDone } : {}) });
   }
+  // True only when the text was voiced to the end. Unlike an answer, it is not kept for "repeat".
+  say(text: string, language: string, options: SayOptions = {}): Promise<boolean> {
+    if (this.muted || this.urgent) return Promise.resolve(false);
+    const generation = ++this.generation;
+    this.interruptors.forEach(callback => callback());
+    return new Promise(resolve => {
+      // Registered after the preemption above, so that it only hears about later ones.
+      const unregister = this.registerInterruptor(() => finish(false));
+      const finish = (completed: boolean) => { unregister(); resolve(completed); };
+      const failed = () => finish(false);
+      // Not awaited: stopping must settle the result even if the driver never returns.
+      void (async () => {
+        await this.driver.stop();
+        if (generation !== this.generation) { failed(); return; }
+        await this.driver.speak(text, { ...options, language, onDone: () => finish(true), onStopped: failed, onError: failed });
+      })().catch(failed);
+    });
+  }
   async alert(id: string, text: string, language: string, expiresAt: string, dynamicAlert = false) {
     if (this.muted) return;
     const deadline = Date.parse(expiresAt);
@@ -117,10 +143,17 @@ export class SpeechController {
     const generation = ++this.generation;
     this.urgent = true;
     this.interruptors.forEach(callback => callback());
-    await this.driver.stop();
-    if (generation !== this.generation) return;
-    if (deadline <= Date.now()) { this.urgent = false; return; }
-    const done = () => { if (generation === this.generation) this.urgent = false; };
-    await this.driver.speak(text, { language, urgent: true, ...(dynamicAlert ? { dynamicAlert: true } : {}), onDone: done, onStopped: done, onError: done });
+    let end!: () => void;
+    const finished = new Promise<void>(resolve => { end = resolve; });
+    const unregister = this.registerInterruptor(() => finish());
+    const finish = () => { unregister(); end(); };
+    this.alertListeners.forEach(listener => listener(finished));
+    try {
+      await this.driver.stop();
+      if (generation !== this.generation) return;
+      if (deadline <= Date.now()) { this.urgent = false; finish(); return; }
+      const done = () => { if (generation === this.generation) this.urgent = false; finish(); };
+      await this.driver.speak(text, { language, urgent: true, ...(dynamicAlert ? { dynamicAlert: true } : {}), onDone: done, onStopped: done, onError: done });
+    } catch (error) { finish(); throw error; }
   }
 }

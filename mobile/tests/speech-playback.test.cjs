@@ -239,3 +239,74 @@ test('English and French warnings never wait for the server', async () => {
   await app.speech.alert('fr-target', 'Détecté : panneau stop.', 'fr', expires, true);
   assert.deepEqual(app.spoken.map(item => item.text), ['Obstacle ahead.', 'Détecté : panneau stop.']);
 });
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('local speech uses the phone voice in every language without asking the server', async () => {
+  for (const language of ['en-US', 'fr-FR', 'ar-SA']) {
+    const app = setup(undefined, { async speak() { throw new Error('Local speech must not use the server'); } });
+    const result = app.speech.say('Hello.', language, { local: true, private: true });
+    await flush();
+    assert.equal(app.spoken.length, 1, language);
+    app.spoken[0].options.onDone();
+    assert.equal(await result, true);
+    assert.equal(app.gate.playing, false);
+  }
+});
+
+test('local Arabic without a phone voice asks the server, marked as private', async () => {
+  const requests = [];
+  let callbacks;
+  const app = setup(undefined, { async speak(text, options, _, language, isPrivate) { requests.push([text, language, isPrivate]); callbacks = options; return true; } }, []);
+  const result = app.speech.say('مرحبا', 'ar-SA', { local: true, private: true });
+  await flush();
+  assert.deepEqual(requests, [['مرحبا', 'ar', true]]);
+  callbacks.onDone();
+  assert.equal(await result, true);
+  assert.equal(app.recordings.length, 0);
+});
+
+test('private text is marked on every server request, and other speech is not', async () => {
+  const flags = [];
+  const app = setup(undefined, { async speak(...args) { flags.push(Boolean(args[4])); return true; } });
+  for (const language of ['en', 'fr', 'ar']) { void app.speech.say('Hello.', language, { private: true }); await flush(); }
+  await app.speech.answer('Hello.', 'ar');
+  await app.speech.alert('target', 'تم اكتشاف: علامة توقف.', 'ar', new Date(Date.now() + 5000).toISOString(), true);
+  assert.deepEqual(flags, [true, true, true, false, false]);
+});
+
+for (const options of [{ private: true }, { local: true, private: true }]) {
+  test(`say is false when only the unavailable recording plays (${JSON.stringify(options)})`, async () => {
+    const app = setup(undefined, {}, []);
+    let value;
+    void app.speech.say('مرحبا', 'ar', options).then(result => { value = result; });
+    await flush();
+    assert.equal(app.spoken.length, 0);
+    assert.equal(app.recordings[0].key, 'unavailable');
+    assert.equal(value, undefined, 'say waits for the recording so that it is not cut off');
+    app.recordings[0].callbacks.onDone();
+    await flush();
+    assert.equal(value, false);
+  });
+}
+
+test('an answer still completes after the unavailable recording', async () => {
+  const app = setup(undefined, {}, []);
+  let completed = 0;
+  await app.speech.answer('مرحبا', 'ar', () => completed++);
+  app.recordings[0].callbacks.onDone();
+  assert.equal(completed, 1);
+});
+
+test('stopping during the local voice lookup prevents both playback and server requests', async () => {
+  let resolve;
+  const app = setup(undefined, { async speak() { throw new Error('Stopped speech must not use the server'); } }, () => new Promise(done => { resolve = done; }));
+  const result = app.speech.say('مرحبا', 'ar', { local: true, private: true });
+  await flush();
+  await app.speech.stop();
+  resolve([]);
+  await flush();
+  assert.equal(await result, false);
+  assert.equal(app.spoken.length, 0);
+  assert.equal(app.recordings.length, 0);
+});
