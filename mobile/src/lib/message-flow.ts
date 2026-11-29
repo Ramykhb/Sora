@@ -46,7 +46,8 @@ type Session = {
   using: number;
   abort: AbortController | null;
 };
-type Outcome = 'sent' | 'cancelled' | 'gone' | 'failed' | 'closed';
+// `failed` may succeed if sent again; `refused` will not.
+type Outcome = 'sent' | 'cancelled' | 'gone' | 'failed' | 'refused' | 'closed';
 type Question =
   | { kind: 'announce' | 'hearAgain' | 'askReply'; group: Group }
   | { kind: 'request' | 'confirmCompose'; contact: ContactInfo }
@@ -78,10 +79,14 @@ const accepted = (contacts: ContactInfo[]) => contacts.filter(contact => contact
 const sessionOf = (step: Step | null) =>
   step?.kind === 'record' || step?.kind === 'send' ? step.session
     : step?.kind === 'ask' && 'session' in step.question ? step.question.session : null;
-// The server refuses messages to someone who is no longer a contact.
-const contactGone = (error: unknown) => {
-  const status = (error as { status?: unknown } | null)?.status;
-  return status === 403 || status === 404;
+const statusOf = (error: unknown) => (error as { status?: unknown } | null)?.status;
+// What a failed send means: the server refuses messages to someone who is no longer a
+// contact; no status (or 0) is the network; timeouts, rate limits and server errors pass.
+const sendFailure = (error: unknown): Outcome => {
+  const status = statusOf(error);
+  if (status === 403 || status === 404) return 'gone';
+  if (typeof status !== 'number' || status === 0 || status === 408 || status === 429 || status >= 500) return 'failed';
+  return 'refused';
 };
 
 export class MessageFlow {
@@ -123,14 +128,16 @@ export class MessageFlow {
     const text = transcript.trim();
     if (!text) return false;
     const step = this.step;
-    // Sora's own countdown and the reply being sent are not commands; only "cancel"
-    // stops a countdown that has not started recording yet.
-    if (step?.kind === 'record' || step?.kind === 'send') {
-      if (step.kind === 'record' && !step.session.abort && isCancel(text)) this.tell('cancelled', {}, () => this.next());
-      return true;
-    }
     const input = voiceInput(text);
     const command = input?.kind === 'command' ? input.action : null;
+    // Sora's own countdown and the reply being sent are not commands. Before recording
+    // starts, "cancel" drops the reply, and "stop speaking" ends the flow and is left to the app.
+    if (step?.kind === 'record' || step?.kind === 'send') {
+      const counting = step.kind === 'record' && !step.session.abort;
+      if (counting && command === 'stop-speaking') { this.end(); return false; }
+      if (counting && isCancel(text)) this.tell('cancelled', {}, () => this.next());
+      return true;
+    }
     if (step?.kind === 'read' || step?.kind === 'paused') {
       if (command === 'repeat-answer') { this.run({ kind: 'read', group: step.group, index: step.index }); return true; }
       // The speaker heard through the microphone must not reach the assistant.
@@ -258,7 +265,7 @@ export class MessageFlow {
       return 'sent';
     } catch (error) {
       if (session.closed) return 'closed';
-      return contactGone(error) ? 'gone' : 'failed';
+      return sendFailure(error);
     }
   }
 
@@ -269,6 +276,7 @@ export class MessageFlow {
       case 'cancelled': this.tell('cancelled', {}, () => this.next()); return;
       case 'gone': this.tell('contactGone', { name }, () => this.end()); return;
       case 'failed': this.run(ask({ kind: 'notSent', session })); return;
+      case 'refused': this.tell('nothingSent', {}, () => this.end()); return;
       case 'closed': return;
     }
   }

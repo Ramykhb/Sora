@@ -942,13 +942,54 @@ test('a send refused because the contact is gone says so, discards, and asks not
     assert.equal(h.sends.length, 1);
     assert.equal(h.lines().includes(notSent), false);
   }
-  // Other refusals can be retried.
+});
+
+test('only a send that can succeed later is offered again', async () => {
+  for (const status of [undefined, 0, 408, 429, 500, 503]) {
+    const h = setup({ real: true });
+    await recordReply(h);
+    await h.transcribed('On my way');
+    h.sends[0].reject(Object.assign(new Error('busy'), status === undefined ? {} : { status }));
+    await flush();
+    assert.equal(h.last(), notSent, String(status));
+    assert.deepEqual(h.discarded, [], String(status));
+  }
+  for (const status of [400, 409, 413, 422]) {
+    const h = setup({ real: true });
+    await recordReply(h);
+    await h.transcribed('On my way');
+    h.sends[0].reject(Object.assign(new Error('refused'), { status }));
+    await flush();
+    assert.equal(h.last(), 'Nothing was sent.', String(status));
+    assert.deepEqual(h.discarded, ['file:1'], String(status));
+    await h.done();
+    assert.equal(h.flow.active, false, String(status));
+    assert.equal(h.sends.length, 1);
+    assert.equal(h.lines().includes(notSent), false);
+  }
+});
+
+test('stop speaking during the countdown ends the flow with nothing recorded', async () => {
+  for (const text of ['stop speaking', 'Hey Sora, stop talking', 'تَوقف عن الكلام']) {
+    const h = setup({ real: true });
+    await startReply(h);
+    await h.done();
+    assert.equal(h.last(), 'Three');
+    await h.hear(text, false);
+    assert.equal(h.flow.active, false, text);
+    await h.done().catch(() => {});
+    h.waits.splice(0).forEach(timer => timer.resolve());
+    await flush();
+    assert.equal(h.records.length, 0, text);
+    assert.equal(h.sends.length, 0, text);
+    assert.equal(h.lines().includes('two'), false, text);
+  }
+  // Once recording has started, it is swallowed like everything else.
   const h = setup({ real: true });
-  await recordReply(h);
-  await h.transcribed('On my way');
-  h.sends[0].reject(Object.assign(new Error('busy'), { status: 500 }));
-  await flush();
-  assert.equal(h.last(), notSent);
+  await startReply(h);
+  await h.countdown();
+  await h.hear('stop speaking');
+  assert.equal(h.flow.active, true);
 });
 
 test('a contact removed before the reply starts is not recorded for', async () => {

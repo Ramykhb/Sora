@@ -47,9 +47,28 @@ test('speech from the first moment counts once the quiet level is known', () => 
   assert.deepEqual(run(ms => ms <= 3000 ? -20 : -60), { result: 'done', ms: 5500 });
 });
 
+test('a meter that reports silence or nonsense counts as no level', () => {
+  assert.deepEqual(run(() => -160), { result: 'done', ms: 55000 });
+  assert.deepEqual(run(() => -200), { result: 'done', ms: 55000 });
+  assert.deepEqual(run(ms => ms % 200 ? NaN : -Infinity), { result: 'done', ms: 55000 });
+  assert.deepEqual(run(() => Infinity), { result: 'done', ms: 55000 });
+});
+
+test('in a noisy room silence cannot be told apart, so it records until the cap', () => {
+  assert.deepEqual(run(() => -30), { result: 'done', ms: 55000 });
+  // Speech that is louder than the noise but within 12 dB of it.
+  assert.deepEqual(run(ms => ms >= 1000 && ms <= 4000 ? -22 : -30), { result: 'done', ms: 55000 });
+  assert.deepEqual(run(() => -45), { result: 'done', ms: 55000 });
+});
+
+test('no speech is timed from the first real level', () => {
+  assert.deepEqual(run(ms => ms < 9000 ? undefined : -60), { result: 'no-speech', ms: 17000 });
+  assert.deepEqual(run(ms => ms < 3000 ? -160 : -60), { result: 'no-speech', ms: 11000 });
+});
+
 test('speech is measured against the quietest level heard, but never below -45 dB', () => {
   // A noisy room: -30 is only 10 dB above the floor of -40, so it is not speech.
-  assert.deepEqual(run(ms => ms >= 1000 && ms <= 3000 ? -30 : -40), { result: 'no-speech', ms: 8000 });
+  assert.deepEqual(run(ms => ms >= 1000 && ms <= 3000 ? -30 : -40), { result: 'done', ms: 55000 });
   // A very quiet room: -50 is 30 dB above the floor but below -45, so it is not speech.
   assert.deepEqual(run(ms => ms >= 1000 && ms <= 3000 ? -50 : -80), { result: 'no-speech', ms: 8000 });
   assert.deepEqual(run(ms => ms >= 1000 && ms <= 3000 ? -45 : -80), { result: 'done', ms: 5500 });
