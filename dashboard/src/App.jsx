@@ -7,6 +7,7 @@ import LiveSession from './pages/LiveSession.jsx';
 import FrameLibrary from './pages/FrameLibrary.jsx';
 import Conversations from './pages/Conversations.jsx';
 import Preferences from './pages/Preferences.jsx';
+import Messages from './pages/Messages.jsx';
 import usePage from './hooks/usePage.js';
 import { AuthProvider, useAuth } from './providers/Auth.jsx';
 import { DashboardProvider, useDashboard } from './providers/Dashboard.jsx';
@@ -22,9 +23,11 @@ function Workspace() {
   const [memorySearch, setMemorySearch] = useState({ query: '', revision: 0 });
   const searchMemory = query => { setMemorySearch(previous => ({ query, revision: previous.revision + 1 })); window.location.hash = 'frames'; };
   const mainRef = useRef(null);
-  useEffect(() => { setDetail(null); stopSpeaking(); window.scrollTo(0, 0); mainRef.current?.focus({ preventScroll: true }); }, [page, selectedId, stopSpeaking]);
+  // Messages do not belong to a session, so a session change must not move focus away from them.
+  const scope = page === 'messages' ? '' : selectedId;
+  useEffect(() => { setDetail(null); stopSpeaking(); window.scrollTo(0, 0); mainRef.current?.focus({ preventScroll: true }); }, [page, scope, stopSpeaking]);
   const onFrame = (frame, onDeleted) => setDetail({ type: 'frame', frame, onDeleted });
   return <><Layout onSearch={searchMemory} page={page} onHelp={() => setDetail({ type: 'help' })} mainRef={mainRef}>
-    {page === 'overview' && <Overview onFrame={onFrame} />}{page === 'live' && <LiveSession />}{page === 'frames' && <FrameLibrary key={`${selectedId}:${memorySearch.revision}`} initialQuery={memorySearch.query} onFrame={onFrame} />}{page === 'questions' && <Conversations key={selectedId} onFrame={onFrame} />}{page === 'settings' && <Preferences />}
+    {page === 'overview' && <Overview onFrame={onFrame} />}{page === 'live' && <LiveSession />}{page === 'frames' && <FrameLibrary key={`${selectedId}:${memorySearch.revision}`} initialQuery={memorySearch.query} onFrame={onFrame} />}{page === 'questions' && <Conversations key={selectedId} onFrame={onFrame} />}{page === 'messages' && <Messages />}{page === 'settings' && <Preferences />}
   </Layout><DetailDialog detail={detail} onClose={() => setDetail(null)} /></>;
 }
