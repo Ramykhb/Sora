@@ -8,7 +8,7 @@ const ARABIC_MARKS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 const WAKE = /^(?:hey|he|hay|يا|هي|هيا|هاي)\s*(?:sora|[سص]ور[ايه]|سار[اه])(?=\s|$)/;
 const PLEASE = '(?: please| s il te plait| s il vous plait| من فضلك| لو سمحت)?';
 const at = (body: string) => new RegExp(`^(?:${body})${PLEASE}$`);
-function normalize(transcript: string) {
+export function normalize(transcript: string) {
   return transcript
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -21,7 +21,7 @@ function normalize(transcript: string) {
     .replace(/\s+/g, ' ')
     .trim();
 }
-function parse(transcript: string) {
+export function parse(transcript: string) {
   const words = normalize(transcript);
   const wake = WAKE.test(words);
   return { wake, words: wake ? words.replace(WAKE, '').trim() : words };

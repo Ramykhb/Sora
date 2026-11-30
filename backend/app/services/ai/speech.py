@@ -76,13 +76,18 @@ def transcribe(content: bytes, language: str | None = None) -> tuple[str, str]:
         ) from exc
 
 
-def synthesize(text: str, language: str, fast: bool = False, owner: str = "") -> bytes:
-    """Speak with Supertonic; urgent warnings pass fast=True to skip its generation time."""
+def synthesize(
+    text: str, language: str, fast: bool = False, owner: str = "", private: bool = False
+) -> bytes:
+    """Speak with Supertonic; urgent warnings pass fast=True to skip its generation time.
+
+    Private text is a person's message: it is read as written and never sent to a cloud voice.
+    """
     if language not in {"en", "fr", "ar"}:
         raise BackendError("Unsupported speech language", 422, "language_unsupported")
     from app.services.ai.safety import UNKNOWN, blocked_text
 
-    if blocked_text(text):
+    if not private and blocked_text(text):
         text = UNKNOWN[language]
     if settings.supertonic_enabled and not fast:
         from app.services.ai import supertonic_speech
@@ -91,7 +96,7 @@ def synthesize(text: str, language: str, fast: bool = False, owner: str = "") ->
             return supertonic_speech.synthesize(text, language, owner)
         except BackendError:
             pass  # Already logged; continue with the previous voices.
-    if language == "ar" and settings.gemini_tts_enabled:
+    if language == "ar" and settings.gemini_tts_enabled and not private:
         from app.services.ai.gemini_speech import synthesize_arabic
 
         return synthesize_arabic(text)

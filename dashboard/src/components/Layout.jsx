@@ -5,7 +5,7 @@ import DesignIcon from './DesignIcon.jsx';
 import { pageTitles } from '../hooks/usePage.js';
 import { useAuth } from '../providers/Auth.jsx';
 import { useDashboard } from '../providers/Dashboard.jsx';
-const navigation = [['overview', 'overview'], ['live', 'video'], ['frames', 'image'], ['questions', 'message'], ['settings', 'settings']];
+const navigation = [['overview', 'overview'], ['live', 'video'], ['frames', 'image'], ['questions', 'message'], ['messages', 'bell'], ['settings', 'settings']];
 export default function Layout({ page, onHelp, onSearch, mainRef, children }) {
   const { tokens } = useAuth();
   const { sessions, session, status, events, selectedId, select, followLive, setFollowLive, error, setError, mediaError, setMediaError, refreshSessions, loading } = useDashboard();
@@ -25,9 +25,9 @@ export default function Layout({ page, onHelp, onSearch, mainRef, children }) {
       <button className="icon-button" onClick={onHelp} aria-label="Connection help"><Icon name="help" /></button><a href="#settings" className="avatar small" aria-label={`${user.display_name}, account settings`}>{initials}</a></div></header>
       <main id="content" tabIndex={-1} ref={mainRef}>
         {error && <div className="notice error" role="alert">{error}<button className="text-link" onClick={() => setError('')}>Dismiss</button></div>}{mediaError && <div className="notice error" role="alert">{mediaError}<button className="text-link" onClick={() => setMediaError('')}>Dismiss</button></div>}
-        {!loading && !sessions.length && <div className="notice">No retained sessions for {user.email}. Sign in with this account on mobile, consent to processing, and start assistance.</div>}
+        {page !== 'messages' && !loading && !sessions.length && <div className="notice">No retained sessions for {user.email}. Sign in with this account on mobile, consent to processing, and start assistance.</div>}
         {children}
-        <details className="session-picker"><summary>Session controls <span>{selectedId ? selectedId.slice(0, 8) : 'No session selected'}</span></summary><div className="session-selector toolbar"><label>Session <select value={selectedId} onChange={event => select(event.target.value)} aria-label="Choose an account session"><option value="">{loading ? 'Loading sessions…' : 'No session selected'}</option>{sessions.map(item => <option key={item.id} value={item.id}>{item.live?.streaming ? '● LIVE · ' : ''}{new Date(item.created_at).toLocaleString()} · {item.status} · {item.id.slice(0, 8)}</option>)}</select></label><button className={`button ${followLive ? 'primary' : ''}`} aria-pressed={followLive} onClick={() => setFollowLive(value => !value)}>Follow mobile live session</button><button className="button" onClick={() => void refreshSessions().catch(() => {})}>Refresh</button></div></details>
+        {page !== 'messages' && <details className="session-picker"><summary>Session controls <span>{selectedId ? selectedId.slice(0, 8) : 'No session selected'}</span></summary><div className="session-selector toolbar"><label>Session <select value={selectedId} onChange={event => select(event.target.value)} aria-label="Choose an account session"><option value="">{loading ? 'Loading sessions…' : 'No session selected'}</option>{sessions.map(item => <option key={item.id} value={item.id}>{item.live?.streaming ? '● LIVE · ' : ''}{new Date(item.created_at).toLocaleString()} · {item.status} · {item.id.slice(0, 8)}</option>)}</select></label><button className={`button ${followLive ? 'primary' : ''}`} aria-pressed={followLive} onClick={() => setFollowLive(value => !value)}>Follow mobile live session</button><button className="button" onClick={() => void refreshSessions().catch(() => {})}>Refresh</button></div></details>}
       </main><footer><span>Live video is not stored. Only selected frames enter your visual memory.</span><span>Sora · {user.display_name}</span></footer>
     </div>
   </>;

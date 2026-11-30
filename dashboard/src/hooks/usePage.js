@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 export const pageTitles = {
   overview: 'Dashboard', live: 'Live Stream', frames: 'Frame Timeline',
-  questions: 'Q&A History', settings: 'Settings',
+  questions: 'Q&A History', messages: 'Messages', settings: 'Settings',
 };
 
 function readPage() {

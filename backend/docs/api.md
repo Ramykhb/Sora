@@ -34,6 +34,30 @@ Simple current-view object overviews (“What is in front of me?”, including F
 
 Walking/route questions, including “Is it safe to walk?”, “Can I walk forward?” and “Is the path clear?”, also bypass generative inference. They return supported object names and camera-relative left/center/right locations with explicit route uncertainty. These questions force current scope and require evidence within `DETECTION_MAX_AGE_SECONDS` (default two seconds), both before answering and at final evidence validation. Selecting Memory cannot turn an old frame into a current route observation. No response establishes walking/crossing permission. Detected objects may carry a coarse monocular distance band rather than a measurement.
 
+## Contacts and messages
+
+All endpoints require a bearer token and act only on the signed-in account's contacts and messages; administrators have no extra access. A contact grants messaging only, never access to sessions, images, questions or alerts.
+
+A contact is `{id, user_id, display_name, nickname, email, status, incoming, unread}`. `user_id`, `display_name` and `email` describe the other account, `nickname` is the caller's private name for it, `status` is `pending` or `accepted`, `incoming` is true when the other side asked, and `unread` counts unheard messages.
+
+- `GET /contacts`: accepted contacts plus requests awaiting the caller's approval. The caller's own pending requests are not listed.
+- `POST /contacts`: JSON `{"email":"friend@example.com"}`. Returns 202 `{"status":"sent"}` whether or not the address has an account. Rate-limited per account (429).
+- `POST /contacts/{id}/accept`: recipient only; returns the contact.
+- `PATCH /contacts/{id}`: JSON `{"nickname":"Sam"}` (up to 80 characters; empty clears it). Accepted contacts only (403 while pending).
+- `DELETE /contacts/{id}`: either side declines or removes; returns 204. Deletes the conversation and its recordings for both. A new request must be approved before messaging again.
+
+A message is `{id, contact_id, sender_id, sender_name, text, language, has_audio, outgoing, created_at, heard_at, replied_at}`. `sender_name` is the caller's nickname for the sender when set, `language` is en/fr/ar, and times are UTC.
+
+- `GET /contacts/{id}/messages`: a page of the newest messages, ordered oldest first; `limit` (1-100, default 100) and `offset` count back from the newest.
+- `POST /contacts/{id}/messages`: multipart UUID `client_id`, optional `text` (up to 1,000 characters), optional `language` (en/fr/ar, used when the text does not identify one) and optional `audio` (`audio/mp4`, `audio/m4a`, `audio/x-m4a`, `audio/webm` or `audio/wav`, within the upload limit). Text or a recording is required. Returns 201. Repeating a `client_id` returns the stored message; reusing it for another contact returns 409. Sending marks every heard message from that contact as replied.
+- `GET /messages/inbox`: `{requests, contacts, messages}`, where `messages` are incoming messages not yet replied to, oldest first.
+- `POST /messages/{id}/heard`: recipient only; records the first time heard and returns the message.
+- `GET /messages/{id}/audio`: the recording, for either member, with `Cache-Control: no-store`.
+
+Listing or sending to a pending contact returns 403. Missing, foreign, removed and expired resources return 404.
+
+Messages are kept `MESSAGE_RETENTION_DAYS` (default 30, 1-365), independently of camera retention; the expiry is fixed when each message is sent. Recordings are deleted through the retrying object deletion outbox on expiry, contact removal and account deletion (sent and received).
+
 ## Live camera and events
 
 `GET /sessions/{id}/stream/config` returns ICE servers (including temporary TURN credentials), transport policy and the sampling interval. Native mobile and web publishers attach a sending video track, wait for ICE candidates (the mobile app can proceed once a TURN relay candidate is available), then POST their `{"type":"offer","sdp":"..."}` to `/stream/offer` with bearer authorization. The answer includes `sdp`, `type` and `connection_id`. There is one producer per capture session.
@@ -61,7 +85,7 @@ Connect another WebSocket to `/api/v1/sessions/{id}/events` and authenticate wit
 - `GET /sessions/{id}/alerts`: stored warnings; speak a received warning using native TTS or `/speech/synthesis`.
 - `GET /dashboard/statistics` (also available as `/metrics`): owner-scoped retained frame/question totals, average timings, feedback counts, pending deletions and live connections.
 - `POST /maintenance/cleanup`: administrator-only force expiry cleanup; also runs automatically every minute.
-- `POST /maintenance/reconcile`: administrator-only removal of old unreferenced image objects after failed uploads; also runs hourly.
+- `POST /maintenance/reconcile`: administrator-only removal of unreferenced images and message recordings older than 10 minutes, left by failed or duplicate uploads; also runs hourly.
 
 Most dependency failures use `{"error":{"code":"...","message":"..."}}` with 503. Invalid input is 422, byte/pixel/duration limits are 413, authentication is 401, missing/expired resources are 404, closed/conflicting sessions are 409 and capacity exhaustion is 429. Validation errors use a `detail` list with location, message and type; input values are omitted to avoid exposing secrets. Caption or embedding failures produce a stored frame with explicit warnings and OCR/object/lexical fallback; failed OCR or YOLO inference returns an error instead of an empty invented result. When the answer model is unavailable, the backend stores an uncertain response with a warning.
 

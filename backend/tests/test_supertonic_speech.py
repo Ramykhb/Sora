@@ -260,3 +260,47 @@ def test_threads_default_to_the_measured_fast_setting(monkeypatch, configured, c
     monkeypatch.setattr(settings, "supertonic_threads", configured)
     monkeypatch.setattr(supertonic_speech.os, "cpu_count", lambda: cores)
     assert supertonic_speech.threads() == expected
+
+
+def private_gemini(monkeypatch):
+    """Enable Gemini, and fail the test if private text reaches either of its voices."""
+    from app.api.routes import speech as routes
+
+    monkeypatch.setattr(settings, "gemini_tts_enabled", True)
+    monkeypatch.setattr(gemini_speech, "synthesize_arabic", lambda _: pytest.fail("cloud used"))
+    monkeypatch.setattr(routes, "audio_frames", lambda _: pytest.fail("cloud used"))
+
+
+@pytest.mark.parametrize("supertonic", [True, False])
+def test_private_stream_never_falls_back_to_gemini(client, engine, monkeypatch, supertonic):
+    api, _ = client
+    private_gemini(monkeypatch)
+    engine.fail = True
+    monkeypatch.setattr(settings, "supertonic_enabled", supertonic)
+    body = {"text": "مرحبا", "language": "ar", "provider": "local"}
+    response = api.post("/api/v1/speech/stream", json=body)
+    assert response.status_code == 503
+    assert "tts_unavailable" in response.text
+
+
+@pytest.mark.parametrize("supertonic", [True, False])
+def test_private_synthesis_falls_back_to_espeak_not_gemini(client, engine, monkeypatch, supertonic):
+    api, _ = client
+    private_gemini(monkeypatch)
+    local_espeak(monkeypatch)
+    engine.fail = True
+    monkeypatch.setattr(settings, "supertonic_enabled", supertonic)
+    body = {"text": "مرحبا", "language": "ar", "provider": "local"}
+    response = api.post("/api/v1/speech/synthesis", json=body)
+    assert response.status_code == 200
+    assert response.content == b"espeak-wave"
+
+
+@pytest.mark.parametrize("path", ["/api/v1/speech/stream", "/api/v1/speech/synthesis"])
+def test_private_text_is_read_as_written(client, engine, monkeypatch, path):
+    # A contact's message is not an assistant answer, so it is never replaced.
+    api, _ = client
+    private_gemini(monkeypatch)
+    body = {"text": "Get home safe.", "language": "en", "provider": "local"}
+    assert api.post(path, json=body).status_code == 200
+    assert [call[0] for call in engine.calls] == ["Get home safe."]

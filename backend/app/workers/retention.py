@@ -5,7 +5,14 @@ from time import monotonic
 from sqlalchemy import delete, select
 from app.core.config import settings
 from app.db.auth_models import AccountToken, AuthRateLimit, AuthSession
-from app.db.models import CaptureSession, DetectionWatch, Frame, ObjectDeletion, QuestionAnswer
+from app.db.models import (
+    CaptureSession,
+    DetectionWatch,
+    Frame,
+    Message,
+    ObjectDeletion,
+    QuestionAnswer,
+)
 from app.db.models.frame import now
 from app.db.session import SessionFactory
 from app.services.storage.object_store import delete_image
@@ -19,6 +26,13 @@ async def enqueue_frame_objects(db, frames):
         for key in (frame.original_object_key, frame.processed_object_key):
             if await db.get(ObjectDeletion, key) is None:
                 db.add(ObjectDeletion(key=key))
+
+
+async def enqueue_message_objects(db, messages):
+    for message in messages:
+        key = message.audio_key
+        if key is not None and await db.get(ObjectDeletion, key) is None:
+            db.add(ObjectDeletion(key=key))
 
 
 async def drain_deletions():
@@ -63,6 +77,14 @@ async def cleanup_once():
             await enqueue_frame_objects(db, frames)
             if frames:
                 await db.execute(delete(Frame).where(Frame.id.in_([frame.id for frame in frames])))
+            messages = list(
+                (await db.scalars(select(Message).where(Message.expires_at <= now()))).all()
+            )
+            await enqueue_message_objects(db, messages)
+            if messages:
+                await db.execute(
+                    delete(Message).where(Message.id.in_([message.id for message in messages]))
+                )
             await db.execute(delete(QuestionAnswer).where(QuestionAnswer.expires_at <= now()))
             await db.execute(delete(DetectionWatch).where(
                 DetectionWatch.created_at < now() - timedelta(days=settings.detection_watch_retention_days),
@@ -94,6 +116,9 @@ async def reconcile_orphans():
                 await db.execute(select(Frame.original_object_key, Frame.processed_object_key))
             ).all()
             referenced = {key for pair in keys for key in pair}
+            referenced.update(await db.scalars(
+                select(Message.audio_key).where(Message.audio_key.is_not(None))
+            ))
             count = 0
             for key, modified in objects:
                 if key not in referenced and modified < now() - timedelta(minutes=10):

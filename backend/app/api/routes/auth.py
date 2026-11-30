@@ -1,6 +1,6 @@
 from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from app.auth_schemas import (
     AdminUserPatch,
@@ -26,7 +26,7 @@ from app.core.auth import (
 )
 from app.core.config import settings
 from app.db.auth_models import AccountToken, AuthSession, User
-from app.db.models import CaptureSession, Frame
+from app.db.models import CaptureSession, Frame, Message
 from app.db.models.frame import now
 from app.db.session import SessionFactory
 from app.services.authentication import (
@@ -41,7 +41,11 @@ from app.services.authentication import (
     throttle,
     verify_password,
 )
-from app.workers.retention import drain_deletions, enqueue_frame_objects
+from app.workers.retention import (
+    drain_deletions,
+    enqueue_frame_objects,
+    enqueue_message_objects,
+)
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 ACK = {"message": "If the account is eligible, an email will be sent."}
@@ -190,6 +194,10 @@ async def delete_account(body: DeleteAccount, request: Request, user: User = Dep
             )
         ).all()
         await enqueue_frame_objects(db, frames)
+        messages = await db.scalars(
+            select(Message).where(or_(Message.sender_id == row.id, Message.recipient_id == row.id))
+        )
+        await enqueue_message_objects(db, messages.all())
         # Stop before the cascading delete removes the session IDs used for lookup.
         await stop_user_streams(row.id)
         await db.delete(row)
