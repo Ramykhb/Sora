@@ -12,6 +12,7 @@ from app.db.models import (
     Message,
     ObjectDeletion,
     QuestionAnswer,
+    WatchNotice,
 )
 from app.db.models.frame import now
 from app.db.session import SessionFactory
@@ -87,7 +88,12 @@ async def cleanup_once():
                 )
             await db.execute(delete(QuestionAnswer).where(QuestionAnswer.expires_at <= now()))
             await db.execute(delete(DetectionWatch).where(
-                DetectionWatch.created_at < now() - timedelta(days=settings.detection_watch_retention_days),
+                (DetectionWatch.expires_at.is_(None)
+                 & (DetectionWatch.created_at < now() - timedelta(days=settings.detection_watch_retention_days)))
+                | (DetectionWatch.expires_at < now() - timedelta(days=settings.detection_watch_retention_days)),
+            ))
+            await db.execute(delete(WatchNotice).where(
+                WatchNotice.created_at < now() - timedelta(days=settings.detection_watch_retention_days),
             ))
             if expired_sessions:
                 await db.execute(
@@ -131,6 +137,8 @@ async def reconcile_orphans():
 
 
 async def retention_loop():
+    from app.services.watch import sweep
+
     last_reconciled = -3600
     while True:
         try:
@@ -140,4 +148,8 @@ async def retention_loop():
                 last_reconciled = monotonic()
         except Exception:
             logger.exception("Retention cleanup failed; retry scheduled")
+        try:
+            await sweep()
+        except Exception:
+            logger.exception("Watch schedule sweep failed; retry scheduled")
         await asyncio.sleep(settings.cleanup_interval_seconds)

@@ -14,6 +14,7 @@ class SessionCreate(BaseModel):
     language: Language = "en"
     consent: Literal[True]
     alerts_enabled: bool = False
+    watches_enabled: bool | None = None
 
 
 class SessionOut(ORMModel):
@@ -22,6 +23,7 @@ class SessionOut(ORMModel):
     language: Language
     consent: bool
     alerts_enabled: bool
+    watches_enabled: bool | None = None
     status: str
     created_at: datetime
     expires_at: datetime
@@ -30,6 +32,7 @@ class SessionOut(ORMModel):
 class SessionPatch(BaseModel):
     language: Language | None = None
     alerts_enabled: bool | None = None
+    watches_enabled: bool | None = None
 
 
 class FrameOut(ORMModel):

@@ -27,6 +27,7 @@ class CaptureSession(Base):
     language: Mapped[str] = mapped_column(String(2), default="en")
     consent: Mapped[bool] = mapped_column(default=True)
     alerts_enabled: Mapped[bool] = mapped_column(default=False)
+    watches_enabled: Mapped[bool | None]
     status: Mapped[str] = mapped_column(String(20), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

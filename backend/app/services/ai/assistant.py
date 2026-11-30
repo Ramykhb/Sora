@@ -262,12 +262,17 @@ async def answer_question(session_id, request, source="text", requester_id=None)
         effective_request = request.model_copy(update={
             "since": time_query.since, "until": time_query.until,
         })
-    watch_target = detection_memory.request_target(request.question)
+    from app.services.watch import handle as handle_watch
+    from app.services.watch_intent import parse_watch
+
+    watch_intent = parse_watch(request.question)
+    watch_target = detection_memory.request_target(request.question) if watch_intent is None else None
+    watch_request = watch_intent is not None or watch_target is not None
     candidate_finding = object_finder.query(request.question)
     candidate_walking = bool(ROUTE_QUESTION.search(request.question)) and not candidate_finding
     historical_wording = resolve_scope(request.question, "auto") == "memory"
     requested_scope = request.scope
-    if watch_target is not None or ((candidate_finding or candidate_walking) and not (
+    if watch_request or ((candidate_finding or candidate_walking) and not (
         historical_wording or time_query or request.since or request.until
     )):
         # Immediate locating and walking requests must never use old frames as
@@ -287,7 +292,7 @@ async def answer_question(session_id, request, source="text", requester_id=None)
                       and places.is_place_question(request.question)
                       and not finding
                       and not IDENTITY_QUESTION.search(request.question))
-    place_question = watch_target is None and bool(place_question or saved_request)
+    place_question = not watch_request and bool(place_question or saved_request)
     trip_question = place_question and places.is_trip_question(request.question)
     # Only place turns participate in destination memory. Empty context records
     # an unsuccessful new search so "there" never silently reuses an older place.
@@ -301,7 +306,7 @@ async def answer_question(session_id, request, source="text", requester_id=None)
             ).order_by(QuestionAnswer.created_at.desc(), QuestionAnswer.id.desc()).limit(1))
             if previous is not None:
                 place_context = dict(previous.place_context or {})
-    use_cloud = watch_target is None and not place_question and scope == "recent" and gemini.configured() and not IDENTITY_QUESTION.search(request.question) and (walking or not is_overview(request.question))
+    use_cloud = not watch_request and not place_question and scope == "recent" and gemini.configured() and not IDENTITY_QUESTION.search(request.question) and (walking or not is_overview(request.question))
     cloud_answer_used = False
     budget = (settings.places_timeout_seconds + settings.groq_timeout_seconds + 1) if place_question else (settings.gemini_deadline_seconds if use_cloud else settings.current_answer_timeout_seconds)
     if trip_question:
@@ -311,7 +316,9 @@ async def answer_question(session_id, request, source="text", requester_id=None)
         # HTTP inference. Current-view questions must not wait for minutes only
         # to lose their evidence at the end.
         async with asyncio.timeout(budget if place_question or scope == "recent" else None):
-            if time_query and time_query.clarification:
+            if watch_intent is not None:
+                answer, uncertain, evidence, warnings = await handle_watch(session, watch_intent, language, requester_id)
+            elif time_query and time_query.clarification:
                 answer = TIME_CLARIFICATION[time_query.clarification][language]
                 uncertain, evidence, warnings = True, [], ["time_clarification_needed"]
             elif watch_target is not None:

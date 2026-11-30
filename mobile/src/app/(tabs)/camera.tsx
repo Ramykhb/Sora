@@ -68,9 +68,11 @@ function Capture() {
       if (event.type === 'obstacle_status') setObstacleUnavailable(false);
       if (event.type === 'ready') void api.request<CaptureSession>(`/sessions/${session.id}`).then(updated => { if (updated.status !== 'active') receiveSession(updated); }).catch(() => {});
       if (event.type === 'ready') void api.request<{ obstacle_error?: string }>(`/sessions/${session.id}/stream/status`).then(status => { if (!cancelled) setObstacleUnavailable(!!status.obstacle_error); }).catch(() => {});
-      if (!streamPaused && (session.alerts_enabled || event.label === 'ocr_stop_sign') && event.type === 'alert' && event.message && event.id && event.expires_at && Date.parse(event.expires_at) > Date.now()) {
-        setObstacleAlert({ message: event.message, expiresAt: event.expires_at });
-        void speech.alert(event.id, event.message, event.language || session.language, event.expires_at, event.label === 'remembered_detection' || event.label === 'ocr_stop_sign').catch(() => {});
+      const urgentMessage = event.watch_delivery ? event.obstacle_message : event.message;
+      if (!streamPaused && (session.alerts_enabled || event.label === 'ocr_stop_sign') && event.type === 'alert' && urgentMessage && event.id && event.expires_at && Date.parse(event.expires_at) > Date.now()) {
+        setObstacleAlert({ message: urgentMessage, expiresAt: event.expires_at });
+        const dynamicAlert = (!event.watch_delivery && event.label === 'remembered_detection') || event.label === 'ocr_stop_sign';
+        void speech.alert(event.id, urgentMessage, event.language || session.language, event.expires_at, dynamicAlert).catch(() => {});
       }
     }, () => {});
     return () => { cancelled = true; live.close(); setObstacleAlert(null); };
@@ -109,7 +111,7 @@ function Capture() {
       const granted = permission?.granted ? permission : await requestPermission();
       if (!granted.granted) throw new Error(voiceText('cameraPermission', language));
       const previous = params.sessionId ? await api.request<CaptureSession>(`/sessions/${params.sessionId}`) : null;
-      const created = previous?.status === 'active' ? previous : await api.request<CaptureSession>('/sessions', 'POST', { consent: true, language, alerts_enabled: mode === 'live' });
+      const created = previous?.status === 'active' ? previous : await api.request<CaptureSession>('/sessions', 'POST', { consent: true, language, alerts_enabled: mode === 'live', watches_enabled: mode === 'live' });
       setStreamPaused(false); setSession(created);
       if (preferences.guidance) void speech.answer(voiceText('cameraGuidance', language), speechLanguage(language));
     } catch (error) {
@@ -171,7 +173,9 @@ function Capture() {
   useVoiceStreamControls(controlStream, !!session && mode === 'live', streamPaused);
   async function setDetectionEnabled(enabled: boolean) {
     if (!session) return;
-    const updated = await api.request<CaptureSession>(`/sessions/${session.id}`, 'PATCH', { alerts_enabled: enabled });
+    const updated = await api.request<CaptureSession>(`/sessions/${session.id}`, 'PATCH', {
+      alerts_enabled: enabled, watches_enabled: session.watches_enabled ?? session.alerts_enabled,
+    });
     setSession(updated);
     if (!enabled) { setObstacleAlert(null); await speech.stop(); }
   }
@@ -236,9 +240,15 @@ function Capture() {
             <Switch accessibilityLabel="Detect obstacles" value={session.alerts_enabled} disabled={busy || session.status !== 'active'} trackColor={{ false: colors.trackOff, true: colors.primary }} onValueChange={enabled => void run(() => setDetectionEnabled(enabled))} />
           </View>
           <Label size={11} style={{ color: controlColor }}>Checks every 2 seconds when on. Stop-sign text alerts stay on when obstacle detection is off.</Label>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <Label bold size={14} style={{ color: controlColor }}>Sora Watch</Label>
+            <Switch accessibilityLabel="Sora Watch" value={session.watches_enabled ?? session.alerts_enabled} disabled={busy || session.status !== 'active'} trackColor={{ false: colors.trackOff, true: colors.primary }} onValueChange={enabled => void run(async () => {
+              setSession(await api.request<CaptureSession>('/sessions/' + session.id, 'PATCH', { watches_enabled: enabled }));
+            })} />
+          </View>
         </View>}
         {!!obstacleAlert && <Label accessibilityRole="alert" style={{ color: controlColor }} size={14}>{obstacleAlert.message}</Label>}
-        {session.alerts_enabled && obstacleUnavailable && <Label accessibilityRole="alert" style={{ color: colors.danger }} size={14}>Advanced obstacle detection unavailable. Using limited local object warnings; saved alert requests are paused.</Label>}
+        {session.alerts_enabled && obstacleUnavailable && <Label accessibilityRole="alert" style={{ color: colors.danger }} size={14}>Advanced obstacle detection unavailable. Using limited local object warnings.</Label>}
         {!!error && <Label accessibilityRole="alert" style={{ color: colors.danger, backgroundColor: colors.surface, padding: 12, borderRadius: 12 }}>{error}</Label>}
         {preferences.voiceCommands && <Label style={{ color: controlColor, textAlign: 'center' }} size={12}>{voice.status}</Label>}
         {mode === 'live' && routePlayback && routePlayback.text !== voiceAnswer && <RouteAnswer text={routePlayback.text} language={routePlayback.language} color={controlColor} onError={setError} />}

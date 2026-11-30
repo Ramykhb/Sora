@@ -3,7 +3,9 @@ import { AccessibilityInfo, AppState, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import { router, useFocusEffect } from 'expo-router';
 import type { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
-import { voiceAudioGate, voiceInput, type StreamCommand } from '@/lib/voice-commands';
+import { isWatchManagement, voiceAudioGate, voiceInput, type StreamCommand } from '@/lib/voice-commands';
+import { WatchDelivery } from '@/lib/watch-delivery';
+import type { WatchNotice } from '@/lib/api';
 import { composeTarget, messageQuery, yesNo } from '@/lib/message-intent';
 import { useMessageFlow } from '@/hooks/use-message-flow';
 import { shareSOSLocation } from '@/lib/emergency';
@@ -134,14 +136,14 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
   const messageState = useRef({ enabled: messagesEnabled, speak: preferences.speak });
   useEffect(() => { messageState.current = { enabled: messagesEnabled, speak: preferences.speak }; }, [messagesEnabled, preferences.speak]);
   // Messages are brought up only when nothing else is said or asked, and nobody is speaking.
-  const canSpeak = useCallback(() => {
+  const audioAvailable = useCallback(() => {
     const now = Date.now();
-    return messageState.current.enabled && messageState.current.speak && !speech.isMuted
-      && AppState.currentState === 'active' && recognizerReady.current
+    return messageState.current.speak && !speech.isMuted && AppState.currentState === 'active'
       && !voiceAudioGate.paused && !voiceAudioGate.playing && !speech.pending
       && !asking.current && !controllingStream.current && !sendingSOS.current && !utterance.current
       && now - quietSince.current >= MESSAGE_QUIET_MS && now >= messagesHeldUntil.current;
   }, []);
+  const canSpeak = useCallback(() => messageState.current.enabled && recognizerReady.current && audioAvailable(), [audioAvailable]);
   const messagesMuted = useCallback(() => speech.isMuted || !messageState.current.speak, []);
   // Muted, Sora cannot say it, so the screen and the screen reader do.
   const notifyMessages = useCallback((text: string) => {
@@ -153,6 +155,31 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
   }, []);
   const messageProgress = useCallback((text: string | null) => setMessageStatus(text ?? ''), []);
   const flow = useMessageFlow({ enabled: messagesEnabled, canSpeak, muted: messagesMuted, notify: notifyMessages, progress: messageProgress });
+  const watchDelivery = useRef<{ owner?: string; server?: string; delivery: WatchDelivery } | null>(null);
+  useEffect(() => {
+    if (watchDelivery.current?.owner !== userId || watchDelivery.current?.server !== serverUrl) {
+      watchDelivery.current = { owner: userId, server: serverUrl, delivery: new WatchDelivery() };
+    }
+    if (!ready || !userId || !foreground || !preferences.speak) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const delivery = watchDelivery.current!.delivery;
+    const sameAccount = () => api.tokens?.user.id === userId && api.baseUrl === serverUrl;
+    const allowed = () => !disposed && sameAccount() && audioAvailable() && !flow.active;
+    const poll = async () => {
+      try {
+        if (allowed()) {
+          const notices = await api.request<WatchNotice[]>('/detection-watches/notices');
+          await delivery.offer(notices, allowed,
+            (text, lang) => speech.say(text, speechLanguage(lang)),
+            id => sameAccount() ? api.request('/detection-watches/notices/' + id + '/heard', 'POST') : Promise.reject());
+        }
+      } catch { /* The durable notice is available for the next poll. */ }
+      if (!disposed) timer = setTimeout(() => { void poll(); }, 6000);
+    };
+    void poll();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [api, audioAvailable, flow, foreground, preferences.speak, ready, serverUrl, userId]);
   useEffect(() => {
     void speech.setMuted(!preferences.speak).catch(() => {});
     if (!preferences.speak) flow.stop();
@@ -344,6 +371,21 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         const urgent = input.kind === 'command' && (input.action === 'send-sos-location' || input.action === 'mute');
         if (urgent && flow.replying === 'record') flow.stop();
         else if (flow.hear(transcript)) return;
+        if (input.kind === 'question' && isWatchManagement(transcript)) {
+          if (controllingStream.current || sendingSOS.current || flow.active) return;
+          controllingStream.current = true;
+          void api.request<{ answer: string }>('/detection-watches/commands', 'POST', { command: transcript, language })
+            .then(({ answer }) => {
+              if (disposed || api.tokens?.user.id !== userId || api.baseUrl !== serverUrl) return;
+              setStatus(answer);
+              if (!flow.active && !voiceAudioGate.paused && !speech.pending && !sendingSOS.current && !utterance.current) {
+                return speech.say(answer, speechLanguage(language));
+              }
+            })
+            .catch(() => { if (!disposed) setStatus(voiceText('notAvailable', language)); })
+            .finally(() => { controllingStream.current = false; });
+          return;
+        }
         if (input.kind === 'command') {
           if (input.action === 'stop-speaking') {
             flow.stop();

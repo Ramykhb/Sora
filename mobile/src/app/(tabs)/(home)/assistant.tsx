@@ -130,7 +130,9 @@ function Assistant() {
       if (event.type === 'detection_error') setError('Live detection is unavailable. Check the server.');
       if (event.type === 'alert' && event.message && active && event.expires_at && Date.parse(event.expires_at) > Date.now()) {
         setNotice(event.message);
-        if (speak && (alerts || event.label === 'ocr_stop_sign') && event.id) void speech.alert(event.id, event.message, event.language || language, event.expires_at, event.label === 'remembered_detection' || event.label === 'ocr_stop_sign');
+        const urgentMessage = event.watch_delivery ? event.obstacle_message : event.message;
+        const dynamicAlert = (!event.watch_delivery && event.label === 'remembered_detection') || event.label === 'ocr_stop_sign';
+        if (speak && (alerts || event.label === 'ocr_stop_sign') && event.id && urgentMessage) void speech.alert(event.id, urgentMessage, event.language || language, event.expires_at, dynamicAlert);
       }
     }, setConnection);
     return () => { cancelled = true; live.close(); };
@@ -184,7 +186,9 @@ function Assistant() {
     } finally { closingStream.current = false; }
   }, !!session && session.status === 'active', !active);
   async function preferences(nextLanguage: Language, nextAlerts: boolean) {
-    if (session) setSession(await api.request<CaptureSession>(`/sessions/${session.id}`, 'PATCH', { language: nextLanguage, alerts_enabled: nextAlerts }));
+    if (session) setSession(await api.request<CaptureSession>(`/sessions/${session.id}`, 'PATCH', {
+      language: nextLanguage, alerts_enabled: nextAlerts, watches_enabled: session.watches_enabled ?? session.alerts_enabled,
+    }));
     update({ language: nextLanguage }); setAlerts(nextAlerts);
   }
   return <Page title="Ask Sora" footer={<BottomNav active="Assist" />}>
@@ -193,11 +197,18 @@ function Assistant() {
     {!!notice && <Text accessibilityLiveRegion="polite" style={ui.copy}>{notice}</Text>}
     <Card><View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}><Icon name="options-outline" size={20} /><Label bold size={14}>Assistance preferences</Label></View><View style={ui.row}>{(['en', 'fr', 'ar'] as const).map(value => <Action key={value} title={`${language === value ? '✓ ' : ''}${{ en: 'English', fr: 'Français', ar: 'العربية' }[value]}`} disabled={busy || session?.status === 'closed'} onPress={() => void run(() => preferences(value, alerts))} />)}</View>
     <View style={{ gap: 10 }}><View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}><Label size={13} style={{ flex: 1 }}>Speak answers</Label><Switch accessibilityLabel="Spoken answers" value={speak} trackColor={{ false: colors.trackOff, true: colors.primary }} onValueChange={value => { setSpeak(value); if (!value) void speech.stop(); }} /></View><View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}><Label size={13} style={{ flex: 1 }}>Detect obstacles</Label><Switch accessibilityLabel="Detect obstacles" disabled={busy || session?.status === 'closed'} value={alerts} trackColor={{ false: colors.trackOff, true: colors.primary }} onValueChange={value => { if (!value) void speech.stop(); void run(() => preferences(language, value)); }} /></View></View></Card>
+    {session?.status === 'active' && <Card><View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+      <Label size={13}>Sora Watch</Label>
+      <Switch accessibilityLabel="Sora Watch" disabled={busy} value={session.watches_enabled ?? session.alerts_enabled}
+        onValueChange={value => void run(async () => {
+          setSession(await api.request<CaptureSession>('/sessions/' + session.id, 'PATCH', { watches_enabled: value }));
+        })} />
+    </View></Card>}
     {!session ? <View style={ui.card}>
       <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}><SoraLogo size={36} /><View style={{ flex: 1, gap: 3 }}><Label bold size={16}>Start live assistance</Label><Label muted size={11}>Camera, voice & visual memory</Label></View></View><Text style={ui.copy}>Camera frames are analyzed and selected images and conversations are retained until the session expires. Voice uploads are processed without being retained.</Text>
       <View style={ui.row}><Switch accessibilityLabel="Consent to camera processing and retention" value={consent} trackColor={{ false: colors.trackOff, true: colors.primary }} onValueChange={setConsent} /><Text style={[ui.copy, { flex: 1 }]}>I consent to camera processing and visual memory storage.</Text></View>
       <Action variant="primary" title={busy ? 'Starting…' : 'Start a new session'} disabled={!consent || busy} onPress={() => void run(async () => {
-        const created = await api.request<CaptureSession>('/sessions', 'POST', { consent: true, language, alerts_enabled: alerts });
+        const created = await api.request<CaptureSession>('/sessions', 'POST', { consent: true, language, alerts_enabled: alerts, watches_enabled: true });
         select(created); setActive(true); listSessions();
       })} />
       <Action title="Refresh sessions" onPress={listSessions} />

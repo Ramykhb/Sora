@@ -27,6 +27,22 @@ export function parse(transcript: string) {
   return { wake, words: wake ? words.replace(WAKE, '').trim() : words };
 }
 export function hasSORAWakeWord(transcript: string) { return WAKE.test(normalize(transcript)); }
+
+// The server interprets commands. These prefixes only route explicit speech
+// past the wake-word dispatcher and protect the messaging dialogue.
+export function isWatchManagement(transcript: string) {
+  const { words } = parse(transcript);
+  return /^(?:what are you watching|list (?:my |active )?watches|stop all watches|que surveilles tu|qu est ce que tu surveilles|liste (?:mes |les )?surveillances|arrete toutes les surveillances|شو عم تراقب|ماذا تراقب|اعرض المراقبات|(?:وقف|اوقف) كل المراقبات)$/.test(words)
+    || /^(?:stop watching|keep watching|arrete de surveiller|continue (?:a )?surveiller|(?:وقف|اوقف|كمل|تابع) مراقبه|verifie a nouveau|reverifie|افحص مجددا|ارجع افحص) .+$|^check .+ again$/.test(words);
+}
+
+export function isWatchQuestion(transcript: string) {
+  const { words } = parse(transcript);
+  return isWatchManagement(transcript)
+    || /^(?:watch|surveille|راقب) .+ (?:when|whenever|every time|if|quand|si|lorsque|chaque fois que|لما|عندما|اذا|كلما) /.test(words)
+    || /^(?:please )?(?:(?:alert|notify|tell|warn) me|let me know) (?:when|if|whenever|every time|once|on|upon)(?: |$)|^(?:alerte moi|previens moi|avertis moi|dis moi) (?:quand|si|lorsque|chaque fois que)(?: |$)|^(?:نبهني|اخبرني|خبرني|حذرني) (?:عندما|اذا|لما|كلما)(?: |$)/.test(words)
+    || /^(?:check|read|tell me what|verifie|lis|dis moi ce que|افحص|اقرا|خبرني شو|اخبرني ماذا) .+ (?:in|every|dans|toutes? les?|بعد|كل) .+(?:minutes?|hours?|heures?|دقيقه|دقائق|دقايق|ساعه|ساعات)/.test(words);
+}
 function playbackCommand(transcript: string): PlaybackCommand | null {
   const { words } = parse(transcript);
   if (at('(?:next|the next) step|(?:etape suivante|prochaine etape)|(?:الخطوه التاليه|الخطوه القادمه)').test(words)) return 'next-step';
@@ -74,8 +90,7 @@ export function voiceInput(transcript: string): VoiceInput | null {
   // Alert memories are backend requests, even when addressed to Sora. Other
   // wake-prefixed phrases still belong to the local app-command dispatcher.
   if (hasSORAWakeWord(text)) {
-    const words = parse(text).words;
-    if (/^(?:please )?(?:(?:alert|notify|tell|warn) me|let me know) (?:when|if|whenever|once|on|upon)(?: |$)|^(?:alerte moi|previens moi|avertis moi) (?:quand|si|lorsque)(?: |$)|^(?:نبهني|اخبرني|حذرني) (?:عندما|اذا|لما)(?: |$)/.test(words)) {
+    if (isWatchQuestion(text)) {
       return { kind: 'question', question: text };
     }
     return { kind: 'command', action: voiceCommand(text) };

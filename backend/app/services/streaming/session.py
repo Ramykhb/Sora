@@ -46,6 +46,7 @@ class LiveState:
     history_worker: asyncio.Task | None = None
     obstacle_worker: asyncio.Task | None = None
     obstacle_error: str | None = None
+    watch_probe_at: float = 0.0
     stop_sign_worker: asyncio.Task | None = None
     stop_sign_error: str | None = None
     stop_sign_alert_at: float = float("-inf")
@@ -282,6 +283,7 @@ class Streams:
 
     async def detect_obstacles(self, session_id, state):
         from app.services.ai import gemini
+        from app.services.watch import checks
 
         # Separate from local detection/storage. No overlapping calls or backlog.
         await asyncio.sleep(settings.gemini_obstacle_interval_seconds)
@@ -296,6 +298,7 @@ class Streams:
             except Exception as exc:
                 state.obstacle_error = getattr(exc, "code", "gemini_obstacle_unavailable")
                 events.publish(session_id, {"type": "obstacle_error", "code": state.obstacle_error})
+            checks.offer(session_id, state, self)
             # Slow requests skip missed ticks, never trigger catch-up uploads.
             elapsed = monotonic() - started
             await asyncio.sleep(max(0, settings.gemini_obstacle_interval_seconds - elapsed))
@@ -306,12 +309,15 @@ class Streams:
         from app.services.ai.safety import blocked_text
         from app.services import detection_memory
         from app.services.sessions import get_session
+        from app.services.watch import enabled
 
         session = await get_session(session_id, active=True)
-        if not session.alerts_enabled or self.states.get(session_id) is not state:
+        if (not session.alerts_enabled and not enabled(session)) or self.states.get(session_id) is not state:
             return
         owner_id = getattr(session, "owner_id", None)
-        watches = await detection_memory.pending(owner_id)
+        watches = await detection_memory.pending(owner_id) if enabled(session) else []
+        if not session.alerts_enabled and not watches:
+            return
         snapshot = self.fresh_snapshot(session_id)
         if snapshot is None:
             return
@@ -324,23 +330,26 @@ class Streams:
         # Recheck after image preparation: the switch may have changed while
         # face redaction ran on a worker thread.
         session = await get_session(session_id, active=True)
-        if not session.alerts_enabled or self.states.get(session_id) is not state:
+        if (not session.alerts_enabled and not (watches and enabled(session))
+                or self.states.get(session_id) is not state):
             return
+        if not enabled(session):
+            watches = []
         if watches:
             result = await gemini.ask_obstacles(image, session.language, watches=watches)
         else:
             result = await gemini.ask_obstacles(image, session.language)
         session = await get_session(session_id, active=True)
-        if not session.alerts_enabled or self.states.get(session_id) is not state:
+        if (not session.alerts_enabled and not (watches and enabled(session))
+                or self.states.get(session_id) is not state):
             return
         expires = timestamp + timedelta(seconds=settings.gemini_walking_max_age_seconds)
         if now() >= expires:
             raise BackendError("Automatic assessment expired", 503, "gemini_obstacle_stale")
-        if blocked_text(result.answer):
+        if session.alerts_enabled and blocked_text(result.answer):
             raise BackendError("Automatic assessment rejected", 503, "gemini_obstacle_invalid")
-        recovered = state.obstacle_error is not None
-        state.obstacle_error = None
-        if recovered:
+        if session.alerts_enabled and state.obstacle_error is not None:
+            state.obstacle_error = None
             events.publish(session_id, {"type": "obstacle_status", "code": None})
         current = monotonic()
         obstacle_message = None
@@ -354,7 +363,7 @@ class Streams:
         matched = [value for value in result.matched_alert_ids if value in allowed]
         # A camera publisher can be an older client with no alert listener.
         # Keep one-shot memory until there is somewhere to deliver the result.
-        if matched and events.has_subscribers(session_id):
+        if matched and enabled(session) and events.has_subscribers(session_id):
             remembered_alert = await detection_memory.fulfill(
                 owner_id, session_id, matched, timestamp, expires,
                 lambda: self.states.get(session_id) is state, obstacle_message,
@@ -500,6 +509,9 @@ class Streams:
         state = self.states.pop(session_id, None)
         if state is None:
             return
+        from app.services.watch import checks
+
+        checks.disconnect(state.connection_id)
         state.updated.set()
         tasks = [
             task

@@ -4,7 +4,7 @@ export function dashboardStatus({ selectedId, connection, status, error }) {
   const streaming = Boolean(status?.streaming);
   const stale = streaming && (status.last_frame_seconds_ago ?? 0) > 10;
   const processingError = status?.processing_error || status?.detection_error || (status?.obstacle_error
-    ? 'Advanced obstacle detection unavailable. Using limited local object warnings; saved alert requests are paused.' : null);
+    ? 'Advanced obstacle detection unavailable. Using limited local object warnings.' : null);
   return {
     connected, streaming,
     healthy: connected && streaming && !stale && !processingError && !error,

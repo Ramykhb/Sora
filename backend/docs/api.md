@@ -34,6 +34,17 @@ Simple current-view object overviews (“What is in front of me?”, including F
 
 Walking/route questions, including “Is it safe to walk?”, “Can I walk forward?” and “Is the path clear?”, also bypass generative inference. They return supported object names and camera-relative left/center/right locations with explicit route uncertainty. These questions force current scope and require evidence within `DETECTION_MAX_AGE_SECONDS` (default two seconds), both before answering and at final evidence validation. Selecting Memory cannot turn an old frame into a current route observation. No response establishes walking/crossing permission. Detected objects may carry a coarse monocular distance band rather than a measurement.
 
+## Sora Watch
+
+Set the session field “watches_enabled” through session creation or PATCH. This controls visual watches independently of “alerts_enabled”. Existing sessions and older clients that leave “watches_enabled” unset inherit the obstacle setting. An explicit true or false separates the controls.
+
+- **GET /detection-watches** lists the caller’s watches with their status, expiration, next scheduled check, conditions, last reliable observation and latest result. An active camera feed is required to report active monitoring.
+- **POST /detection-watches/commands** accepts JSON with “command” (up to 500 characters) and “language” (en/fr/ar). Returns “answer”, “uncertain”, and “warnings”. It accepts visual-condition and schedule commands plus management. Legacy presence creation remains available through session questions.
+- **PUT /detection-watches/{id}** edits a legacy presence target. **POST /detection-watches/{id}/recheck** confirms the intended target for an eligible watch. **DELETE /detection-watches/{id}** cancels one. **DELETE /detection-watches** cancels the caller’s pending watches.
+- **GET /detection-watches/notices** returns up to 30 unheard results, oldest first, with a persistent ID, “observed_at” for actual camera evidence, and “created_at” for the update itself. **POST /detection-watches/notices/{id}/heard** acknowledges a result and returns 204. Results belong to the account and do not grant access to a live stream.
+
+The same command parser is used for text and camera voice questions. See [Sora Watch behavior and limits](sora-watch.md).
+
 ## Contacts and messages
 
 All endpoints require a bearer token and act only on the signed-in account's contacts and messages; administrators have no extra access. A contact grants messaging only, never access to sessions, images, questions or alerts.

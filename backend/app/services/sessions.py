@@ -22,13 +22,14 @@ async def get_session(session_id: UUID, active: bool = False) -> CaptureSession:
         return row
 
 
-async def create_session(language="en", alerts_enabled=False, owner_id=None):
+async def create_session(language="en", alerts_enabled=False, owner_id=None, watches_enabled=None):
     async with SessionFactory() as db:
         session = CaptureSession(
             owner_id=owner_id,
             language=language,
             consent=True,
             alerts_enabled=alerts_enabled,
+            watches_enabled=watches_enabled,
             expires_at=now() + timedelta(hours=settings.frame_retention_hours),
         )
         db.add(session)
