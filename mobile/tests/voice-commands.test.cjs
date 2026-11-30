@@ -120,6 +120,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
     language: () => language,
     canSpeak: () => flowOptions.canSpeak(),
     muted: () => flowOptions.muted(),
+    now: () => now,
     notify: text => flowOptions.notify(text),
     progress: text => flowOptions.progress(text),
     say(text, lang, options) { messages.sayOptions.push(options); return speech.say(text, lang, options); },
@@ -1383,6 +1384,25 @@ test('SOS and mute during a send are handled while the send already on its way c
     assert.equal(sends, 1);
     app.cleanup();
   }
+});
+
+test('words said just after a reply is recorded are not asked as a question', async () => {
+  const app = await listening();
+  let sent;
+  app.messages.send = () => new Promise(resolve => { sent = resolve; });
+  const questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'A chair.', language: 'en' }; });
+  await composing(app);
+  await countdown(app);
+  app.messages.records[0].resolve({ kind: 'recorded', recording: { uri: 'file:///reply.m4a' } }); await flush(); await flush();
+  final(app, 'and also bring some milk please'); await flush();
+  assert.equal(questions.length, 0);
+  assert.equal(app.flow.replying, 'send');
+  app.advance(7000);
+  final(app, 'what is in front of me'); await flush();
+  assert.equal(questions.length, 1);
+  sent();
+  app.cleanup();
 });
 
 test('during the countdown only an app command stops Sora speaking', async () => {

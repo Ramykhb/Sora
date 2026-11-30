@@ -13,6 +13,8 @@ export type FlowDriver = {
   canSpeak(): boolean;
   // Sora's voice is muted, or answers are not read aloud.
   muted(): boolean;
+  // Milliseconds, only ever compared with each other.
+  now(): number;
   // `private` keeps names, emails and message text away from filtering and cloud speech.
   say(text: string, language: string, options?: { local?: boolean; private?: boolean }): Promise<boolean>;
   // Shown on screen and told to the screen reader; Sora does not say it.
@@ -34,6 +36,11 @@ export type FlowDriver = {
 
 const ANSWER_MS = 8000;
 const COUNTDOWN_MS = 1000;
+// Speech this soon after a recording is probably the reply running on: it is kept from the
+// app. Talking on extends the time, up to a limit so that background talk cannot hold it.
+const TAIL_MS = 6000;
+const TAIL_MORE_MS = 3000;
+const TAIL_LIMIT_MS = 60000;
 type Values = { name?: string; count?: number; email?: string; list?: string };
 type Group = { contact: ContactInfo; messages: InboxMessage[] };
 type Reply = { clientId: string; recording: Recording; text: string; language: string };
@@ -121,6 +128,8 @@ export class MessageFlow {
   private results: { session: Session; outcome: Outcome }[] = [];
   // Deliveries in progress, for the status shown meanwhile.
   private delivering = 0;
+  // Until when speech counts as the end of the last recording.
+  private tail: { until: number; limit: number } | null = null;
 
   constructor(private driver: FlowDriver) {}
 
@@ -146,10 +155,19 @@ export class MessageFlow {
     if (this.queue.length) this.next();
   }
 
+  // True when the app must not act on what was heard.
   hear(transcript: string): boolean {
     const text = transcript.trim();
     if (!text) return false;
-    if (this.muted()) return this.hearMuted(text);
+    // What runs on after a recording was meant for the contact, so it must not reach the
+    // assistant. Commands, and anything said to Sora by name, are still the app's.
+    const input = voiceInput(text);
+    const addressed = parse(text).wake || (input?.kind === 'command' && !!input.action);
+    return this.respond(text, this.runningOn() && !addressed);
+  }
+
+  private respond(text: string, withhold: boolean): boolean {
+    if (this.muted()) return this.hearMuted(text) || withhold;
     const step = this.step;
     const input = voiceInput(text);
     const command = input?.kind === 'command' ? input.action : null;
@@ -162,7 +180,12 @@ export class MessageFlow {
       return true;
     }
     // The reply is still sent, once, and its result told later; what was said is handled as usual.
-    if (step?.kind === 'send') { this.detach(step); return this.hear(text); }
+    if (step?.kind === 'send') {
+      // Words running on leave the reply to be confirmed as usual.
+      if (withhold && !messageQuery(text) && !composeTarget(text)?.explicit) return true;
+      this.detach(step);
+      return this.respond(text, withhold);
+    }
     if (step?.kind === 'read' || step?.kind === 'paused') {
       if (command === 'repeat-answer') { this.run({ kind: 'read', group: step.group, index: step.index }); return true; }
       // The speaker heard through the microphone must not reach the assistant.
@@ -173,7 +196,7 @@ export class MessageFlow {
     const echoed = step?.kind === 'ask' ? echoSource(step.question) : null;
     if (step?.kind === 'ask' && echoed && this.spoken !== step && !command && echoes(text, echoed)) return true;
     if (this.query(text) || this.composeRequest(text)) return true;
-    if (!step) return this.contactName(text);
+    if (!step) return this.contactName(text) || withhold;
     if (step.kind === 'ask') {
       const answer = yesNo(text);
       if (answer) {
@@ -189,12 +212,15 @@ export class MessageFlow {
       // A late echo of the message just read.
       if (echoed && !command && echoes(text, echoed)) return true;
     }
+    if (withhold) return true;
     // "Stop speaking" and any other command or question end the flow and are handled normally.
     this.end();
     return false;
   }
 
   extend() {
+    const tail = this.tail;
+    if (tail && this.runningOn()) tail.until = Math.min(tail.limit, Math.max(tail.until, this.driver.now() + TAIL_MORE_MS));
     if (this.timer && !this.warning) this.startTimer(this.timer);
   }
 
@@ -241,6 +267,7 @@ export class MessageFlow {
 
   reset() {
     this.leave();
+    this.tail = null;
     this.warning = null;
     this.announced.clear();
     this.heard.clear();
@@ -284,6 +311,9 @@ export class MessageFlow {
     session.abort = abort;
     let result: RecordResult | null;
     try { result = await this.driver.record(abort.signal); } catch { result = null; }
+    // However it ended, the user may still be talking.
+    const now = this.driver.now();
+    this.tail = { until: now + TAIL_MS, limit: now + TAIL_LIMIT_MS };
     const recording = result?.kind === 'recorded' && result.recording ? result.recording : null;
     // A recording made for a reply that was stopped, reset or interrupted is never sent.
     if (!live() || abort.signal.aborted) { if (recording) this.discard(recording); return; }
@@ -732,6 +762,8 @@ export class MessageFlow {
     try { this.driver.notify(messageText('muted', this.driver.language())); } catch { /* the request is still dropped */ }
     return true;
   }
+
+  private runningOn() { return this.tail !== null && this.driver.now() < this.tail.until; }
 
   private muted() {
     try { return this.driver.muted() === true; } catch { return false; }

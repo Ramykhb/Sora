@@ -269,6 +269,7 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
     language: () => deps.language(),
     canSpeak: () => deps.canSpeak(),
     muted: () => deps.muted(),
+    now: () => deps.now(),
     notify: text => { try { deps.notify(text); } catch { /* only a notice */ } },
     progress: text => {
       try { deps.status(text); } catch { /* only a status */ }

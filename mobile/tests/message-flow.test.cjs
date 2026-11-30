@@ -25,12 +25,13 @@ const deferred = extra => {
 function setup({ inbox = inboxOf([sam, zoe]), canSpeak = true, real = false } = {}) {
   const h = {
     spoken: [], says: [], waits: [], marked: [], accepted: [], declined: [], replies: [], composed: [], inboxCalls: 0, inbox, inboxFails: false, canSpeak,
-    language: 'en', log: [], records: [], transcribes: [], sends: [], discarded: [], ids: 0, muted: false, notices: [], progress: [],
+    language: 'en', log: [], records: [], transcribes: [], sends: [], discarded: [], ids: 0, muted: false, notices: [], progress: [], time: 1000,
   };
   const driver = {
     language: () => h.language,
     canSpeak: () => h.canSpeak,
     muted: () => h.muted,
+    now: () => h.time,
     notify(text) { h.notices.push(text); },
     progress(text) { h.progress.push(text); },
     say(text, language, options = {}) {
@@ -1243,6 +1244,7 @@ test('while a reply is transcribed and sent, what the user says is handled by th
     const h = setup({ real: true });
     await recordReply(h);
     assert.equal(h.flow.replying, 'send');
+    h.time += 6000;
     await h.hear(text, false);
     assert.equal(h.flow.active, false, text);
     assert.equal(h.flow.replying, null, text);
@@ -1268,6 +1270,7 @@ test('while a reply is transcribed and sent, what the user says is handled by th
   const now = setup({ real: true });
   await recordReply(now);
   await now.transcribed('On my way');
+  now.time += 6000;
   await now.hear('what is in front of me', false);
   now.sends[0].resolve();
   await flush();
@@ -1315,6 +1318,7 @@ test('a message request while sending starts at once; a failed send is offered a
 test('leaving the app or resetting sends nothing more, also for a reply the user moved on from', async () => {
   const h = setup({ real: true });
   await recordReply(h);
+  h.time += 6000;
   await h.hear('what is in front of me', false);
   h.flow.leave();
   await h.transcribed('On my way');
@@ -1323,6 +1327,7 @@ test('leaving the app or resetting sends nothing more, also for a reply the user
 
   const told = setup({ real: true });
   await recordReply(told);
+  told.time += 6000;
   await told.hear('what is in front of me', false);
   told.canSpeak = false;
   await told.transcribed('On my way');
@@ -1626,4 +1631,59 @@ test('a recording cut off by other speech asks to try again, but only once that 
   await h.hear('yes');
   await h.countdown();
   assert.equal(h.records.length, 2);
+});
+
+test('speech that runs on after a reply is recorded never reaches the app', async () => {
+  const h = setup({ real: true });
+  await recordReply(h);
+  for (const text of ['and also bring some milk please', 'what time is it', 'text me when you land']) await h.hear(text);
+  assert.equal(h.flow.replying, 'send', 'the send is not disturbed');
+  // Still talking: the words keep being kept back while they follow one another.
+  h.time += 5000; h.flow.extend();
+  h.time += 2500; h.flow.extend();
+  h.time += 2500; await h.hear('because we ran out yesterday');
+  // After a pause the app hears the user again.
+  h.time += 6000;
+  await h.hear('what is in front of me', false);
+});
+
+test('commands, wake phrases and message requests work right after a reply is recorded', async () => {
+  for (const text of ['stop speaking', 'send my location to my sos contact', 'Hey Sora mute', 'Hey Sora what is in front of me']) {
+    const h = setup({ real: true });
+    await recordReply(h);
+    await h.hear(text, false);
+  }
+  const query = setup({ real: true });
+  await recordReply(query);
+  await query.hear('Read my messages');
+  assert.equal(query.last(), 'You have no new messages.');
+});
+
+test('running-on speech is kept back after the send finished, when muted, and after an interrupted recording', async () => {
+  const sentAlready = setup({ real: true });
+  await recordReply(sentAlready);
+  await sentAlready.transcribed('On my way');
+  sentAlready.sends[0].resolve();
+  await flush();
+  await sentAlready.hear('and also bring some milk please');
+  assert.equal(sentAlready.last(), sent('Sam Haddad'));
+  assert.equal(sentAlready.flow.active, true);
+  const muted = setup({ real: true });
+  await recordReply(muted);
+  muted.muted = true;
+  await muted.hear('and also bring some milk please');
+  const cut = setup({ real: true });
+  await startReply(cut);
+  await cut.countdown();
+  cut.flow.interrupt(new Promise(() => {}));
+  cut.records[0].resolve({ kind: 'aborted' });
+  await flush();
+  await cut.hear('and also bring some milk please');
+});
+
+test('background talk cannot keep the app deaf after a reply for more than a minute', async () => {
+  const h = setup({ real: true });
+  await recordReply(h);
+  for (let passed = 0; passed < 70000; passed += 2000) { h.time += 2000; h.flow.extend(); }
+  await h.hear('what is in front of me', false);
 });
