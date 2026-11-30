@@ -14,7 +14,7 @@
 | Live dashboard status | Session overview, live status, frame timeline, question history, metrics and live events APIs |
 | Display device live stream | Authenticated MJPEG preview and latest image responses |
 | No face recognition | No face embeddings, face lookup, or identity API; VLM prompts forbid identification |
-| Delete old frames, minimize collection | Frame/session/question expiry, DB deletion + retryable object-deletion outbox, no stored raw microphone audio/video |
+| Delete old frames, minimize collection | Frame/session/question expiry, DB deletion + retryable object-deletion outbox, no stored spoken-question or transcription audio and no stored video; voice-message recordings are kept for `MESSAGE_RETENTION_DAYS`, shared with the contact, and removed by the same expiry, deletion and reconciliation paths |
 | Consenting testers | Session creation requires explicit consent=true |
 | Proactive warnings (bonus) | Opt-in, persisted, rate-limited alerts for large central objects and clearly visible central closed doors |
 | Deliver speed/search/accuracy/feedback evidence | Processing/answer timing, evaluation CLI with retrieval/recognition metrics, manual answer feedback |

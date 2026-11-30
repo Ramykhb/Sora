@@ -21,7 +21,7 @@ VoiceOver checks: locate/start/pause capture, change language, enable/disable al
 
 ## Voice messages on a physical phone
 
-Setup: apply migration `0012_voice_messages`, install a build with speech recognition, prepare the speech models, and use two accounts. The contact (called Sam here) signs in to the dashboard on `localhost` or HTTPS and sends a request to the phone user's email; approve it on the phone. Turn on **Hands-free voice** and **Read answers aloud**, and unmute. Run on both Android and iPhone, with the loudspeaker and with headphones.
+Setup: apply migration `0012_voice_messages`, install a build with speech recognition, prepare the speech models, and use two accounts. The contact (called Sam here) signs in to the dashboard (also over plain HTTP on a network address) and sends a request to the phone user's email; approve it on the phone. Turn on **Hands-free voice** and **Read answers aloud**, and unmute. Run on both Android and iPhone, with the loudspeaker and with headphones.
 
 Status on November 30, 2026: the automated suites and a scripted two-account HTTP exchange on temporary SQLite storage passed (see [testing](../README.md#testing-and-validation)). The PostgreSQL migration, the Docker stack, the dashboard in a browser against a live backend, and **every item below** are unverified.
 
@@ -49,7 +49,9 @@ Status on November 30, 2026: the automated suites and a scripted two-account HTT
 - [ ] Camera streaming during a reply: video keeps running, the reply records and sends, and obstacle alerts still speak.
 - [ ] Background the app mid-countdown and mid-recording: nothing is sent, and listening resumes on return.
 - [ ] A phone call or voice assistant mid-recording.
-- [ ] SOS and “Hey Sora, mute” during a countdown and during a send.
+- [ ] SOS and “Hey Sora, mute” during a countdown and during a send. During a send, a question is answered too, the message arrives once, and “sent” is said afterwards without cutting the answer off; the screen shows the sending status and the light vibration is felt (iOS may suppress haptics while dictation listens).
+- [ ] A camera answer arriving mid-recording: the recording stops, nothing is sent, and Sora asks to record again once the answer ends.
+- [ ] Muted: “send a message to Sam” and “read my messages” start nothing and VoiceOver/TalkBack says the unmute notice without that speech unmuting Sora; “Hey Sora, unmute” then works.
 - [ ] Airplane mode while sending: Sora says the message was not sent; retrying delivers exactly one copy.
 - [ ] Sign out mid-dialogue; the next account hears nothing from the previous one.
 
