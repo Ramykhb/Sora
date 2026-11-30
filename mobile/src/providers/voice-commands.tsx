@@ -133,7 +133,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     const now = Date.now();
     return messageState.current.enabled && messageState.current.speak && !speech.isMuted
       && AppState.currentState === 'active' && recognizerReady.current
-      && !voiceAudioGate.paused && !voiceAudioGate.playing
+      && !voiceAudioGate.paused && !voiceAudioGate.playing && !speech.pending
       && !asking.current && !controllingStream.current && !sendingSOS.current && !utterance.current
       && now - quietSince.current >= MESSAGE_QUIET_MS && now >= messagesHeldUntil.current;
   }, []);
@@ -295,8 +295,11 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         if (!transcript) return;
         quietSince.current = Date.now();
         if (!event.isFinal) utterance.current = true;
-        // A misheard echo of the message being read must not cut the reading off.
-        if (voiceAudioGate.playing && !interrupting && !flow.isEcho(transcript)) {
+        const heard = voiceInput(transcript);
+        const appCommand = heard?.kind === 'command' && !!heard.action;
+        // A misheard echo of the message being read must not cut the reading off, and
+        // during the countdown only an app command may stop it.
+        if (voiceAudioGate.playing && !interrupting && !flow.isEcho(transcript) && (flow.replying !== 'record' || appCommand)) {
           // Interrupt on the first user partial result; do not wait for a final question.
           // Keep recognition running so the rest of that utterance is still captured.
           interrupting = true;
@@ -319,8 +322,12 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         lastInput.current = { text: key, time: Date.now() };
         // Reset cumulative transcripts before listening for the next utterance.
         recognizer.abort();
-        // Message answers, queries and new messages, also those starting with Sora's name.
-        if (flow.hear(transcript)) return;
+        // Message answers, queries and new messages, also those starting with Sora's name,
+        // go to the message flow first. SOS and mute are never swallowed by a reply: the reply
+        // ends first, so nothing half-recorded is sent, while a send already on its way finishes.
+        const urgent = input.kind === 'command' && (input.action === 'send-sos-location' || input.action === 'mute');
+        if (urgent && flow.replying) flow.stop();
+        else if (flow.hear(transcript)) return;
         if (input.kind === 'command') {
           if (input.action === 'stop-speaking') {
             flow.stop();

@@ -126,7 +126,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
     async markHeard() {}, async accept() {}, async decline() {},
     record: signal => new Promise(resolve => messages.records.push({ signal, resolve })),
     async transcribe() { return { text: 'On my way', language: 'en' }; },
-    async send() {},
+    send: (...args) => messages.send ? messages.send(...args) : Promise.resolve(),
     discard() {},
     newId: () => 'message-id',
   };
@@ -1306,4 +1306,86 @@ test('handing the microphone to the reply recorder does not cancel the recording
   app.appChange('background');
   assert.equal(app.messages.records[0].signal.aborted, true);
   app.cleanup();
+});
+
+test('a message announcement never replaces an answer that is still preparing its voice', async () => {
+  const app = await listening();
+  let stopped;
+  app.speech.driver.stop = () => new Promise(resolve => { stopped = resolve; });
+  const answering = app.speech.answer('Turn left at the corner.', 'en');
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [note] };
+  app.flow.offer(app.messages.inbox); await flush();
+  assert.equal(app.flowOptions.canSpeak(), false);
+  assert.deepEqual(app.messages.sayOptions, []);
+  stopped(); await answering;
+  assert.equal(app.spoken.at(-1), 'Turn left at the corner.');
+  app.speech.driver.stop = async () => {};
+  app.flow.offer(app.messages.inbox); await flush();
+  assert.equal(app.spoken.at(-1), 'You have a message from Sam Haddad. Do you want to hear it?');
+  app.cleanup();
+});
+
+async function composing(app) {
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [] };
+  app.flow.offer(app.messages.inbox);
+  final(app, 'send a message to Sam'); await flush(); await flush();
+  assert.equal(app.flow.replying, 'record');
+}
+
+test('SOS and mute are never swallowed by a reply that is counting down or recording', async () => {
+  for (const recording of [false, true]) {
+    const app = await listening();
+    await composing(app);
+    if (recording) { await countdown(app); assert.equal(app.messages.records.length, 1); }
+    final(app, 'send my location to my sos contact'); await flush();
+    assert.equal(app.sosCalls.length, 1, `SOS while ${recording ? 'recording' : 'counting down'}`);
+    assert.equal(app.flow.active, false);
+    if (recording) assert.equal(app.messages.records[0].signal.aborted, true);
+    else { await countdown(app); assert.equal(app.messages.records.length, 0, 'nothing is recorded after the SOS'); }
+    app.cleanup();
+  }
+  for (const recording of [false, true]) {
+    const app = await listening();
+    await composing(app);
+    if (recording) await countdown(app);
+    final(app, 'Hey Sora mute'); await flush();
+    assert.equal(app.preferences.speak, false);
+    assert.equal(app.flow.active, false);
+    if (recording) assert.equal(app.messages.records[0].signal.aborted, true);
+    app.cleanup();
+  }
+});
+
+test('SOS and mute during a send are handled while the send already on its way completes', async () => {
+  for (const command of ['Hey Sora mute', 'send my location to my sos contact']) {
+    const app = await listening();
+    let sent, sends = 0;
+    app.messages.send = () => { sends++; return new Promise(resolve => { sent = resolve; }); };
+    await composing(app);
+    await countdown(app);
+    app.messages.records[0].resolve({ kind: 'recorded', recording: { uri: 'file:///reply.m4a' } }); await flush(); await flush();
+    assert.equal(app.flow.replying, 'send');
+    assert.ok(sent, 'the send has started');
+    final(app, command); await flush();
+    if (command === 'Hey Sora mute') assert.equal(app.preferences.speak, false);
+    else assert.equal(app.sosCalls.length, 1);
+    assert.equal(app.flow.active, false);
+    sent(); await flush(); await flush();
+    assert.equal(sends, 1, 'sent once, never again');
+    assert.equal(app.spoken.some(text => /was sent|not sent/.test(text)), false, 'nothing is said over SOS or mute');
+    app.cleanup();
+  }
+});
+
+test('during the countdown only an app command stops Sora speaking', async () => {
+  const app = await listening();
+  await composing(app);
+  const release = app.gate.playback('Unrelated playback.');
+  const stops = app.speechStops;
+  partial(app, 'three two'); await flush();
+  partial(app, 'hello'); await flush();
+  assert.equal(app.speechStops, stops);
+  partial(app, 'stop speaking'); await flush();
+  assert.ok(app.speechStops > stops);
+  release(); app.cleanup();
 });

@@ -111,7 +111,7 @@ test('a reply is recorded after the recognizer lets go of the microphone and end
   assert.equal(result.done, true);
   assert.deepEqual(result.value, { kind: 'recorded', recording: { uri: 'file:///reply-1.m4a' } });
   assert.deepEqual(app.log.slice(4), ['stop']);
-  assert.deepEqual(app.modes.at(-1), { allowsRecording: false });
+  assert.deepEqual(app.modes.at(-1), { allowsRecording: false, playsInSilentMode: true });
   assert.equal(app.gate.paused, false);
   assert.deepEqual(app.deleted, []);
 });
@@ -148,7 +148,7 @@ test('aborting stops the recording at once, deletes it and hands the microphone 
   await flush();
   assert.deepEqual(result.value, { kind: 'aborted' });
   assert.deepEqual(app.deleted, ['file:///reply-1.m4a']);
-  assert.deepEqual(app.modes.at(-1), { allowsRecording: false });
+  assert.deepEqual(app.modes.at(-1), { allowsRecording: false, playsInSilentMode: true });
   assert.equal(app.gate.paused, false);
 });
 
@@ -189,7 +189,7 @@ test('a recorder that never gets ready fails in bounded time', async () => {
   await app.time.advance(LIMITS.micRelease + LIMITS.prepare + LIMITS.stop * 3);
   assert.ok(result.error instanceof Error);
   assert.equal(app.gate.paused, false);
-  assert.deepEqual(app.modes.at(-1), { allowsRecording: false });
+  assert.deepEqual(app.modes.at(-1), { allowsRecording: false, playsInSilentMode: true });
 });
 
 test('a new recording waits for the aborted one to stop: there is one recorder', async () => {
@@ -318,4 +318,18 @@ test('an aborted recording never deletes the previous recording, which may still
   await app.time.advance(LIMITS.stop);
   assert.deepEqual(second.value, { kind: 'aborted' });
   assert.deepEqual(app.deleted, []);
+});
+
+test('every audio mode the reply recorder sets keeps speech audible on a silenced iPhone', async () => {
+  for (const ending of ['done', 'abort', 'no-speech']) {
+    const app = await setup({ levelAt: ending === 'no-speech' ? () => -60 : speechThenSilence });
+    const abort = new AbortController();
+    const result = settled(app.driver.record(abort.signal));
+    await app.time.advance(LIMITS.micRelease + 1000);
+    if (ending === 'abort') abort.abort();
+    await app.time.advance(9000);
+    assert.equal(result.done, true, ending);
+    assert.equal(app.modes.length, 2, ending);
+    for (const mode of app.modes) assert.equal(mode.playsInSilentMode, true, ending);
+  }
 });

@@ -110,6 +110,11 @@ export class MessageFlow {
   constructor(private driver: FlowDriver) {}
 
   get active() { return this.step !== null; }
+  // A reply being counted down and recorded, or transcribed and sent.
+  get replying(): 'record' | 'send' | null {
+    const kind = this.step?.kind;
+    return kind === 'record' || kind === 'send' ? kind : null;
+  }
 
   offer(inbox: Inbox) {
     this.inbox = inbox;

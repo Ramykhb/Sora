@@ -397,3 +397,57 @@ test('a failing alert subscriber never silences a warning or leaves it stuck', a
   await speech.answer('Next answer.', 'en');
   assert.equal(spoken.at(-1).text, 'Next answer.');
 });
+
+test('speech is pending from the request until the driver ends it, and never stays pending', async () => {
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  const gated = () => {
+    const calls = [];
+    const driver = {
+      stop: () => new Promise(resolve => calls.push({ kind: 'stop', resolve })),
+      speak: (text, options) => new Promise((resolve, reject) => calls.push({ kind: 'speak', text, options, resolve, reject })),
+    };
+    return { speech: new SpeechController(driver), calls, next: kind => calls.filter(call => call.kind === kind).at(-1) };
+  };
+  // An answer is pending while the driver is still stopping the audio before it, and
+  // while it prepares its own; it ends when speak settles.
+  {
+    const { speech, next } = gated();
+    assert.equal(speech.pending, false);
+    const answering = speech.answer('Turn left.', 'en');
+    assert.equal(speech.pending, true);
+    next('stop').resolve(); await flush();
+    assert.equal(speech.pending, true, 'preparing the voice');
+    next('speak').resolve(); await answering;
+    assert.equal(speech.pending, false);
+  }
+  // A line ends with its callback, a failure, or a driver that settles without callbacks.
+  for (const end of [call => call.options.onDone(), call => call.options.onStopped(), call => call.options.onError(new Error('x')), call => call.resolve(), call => call.reject(new Error('x'))]) {
+    const { speech, next } = gated();
+    void speech.say('Hello', 'en');
+    next('stop').resolve(); await flush();
+    assert.equal(speech.pending, true);
+    end(next('speak')); await flush();
+    assert.equal(speech.pending, false);
+  }
+  // Stopping, muting and an alert's end clear it; a replacement keeps it for itself.
+  {
+    const { speech, next } = gated();
+    void speech.answer('One', 'en');
+    void speech.stop();
+    assert.equal(speech.pending, false);
+    void speech.answer('Two', 'en');
+    void speech.setMuted(true);
+    assert.equal(speech.pending, false);
+    await speech.setMuted(false).catch(() => {});
+    void speech.answer('Three', 'en');
+    const first = next('stop');
+    void speech.say('Four', 'en');
+    first.resolve(); await flush();
+    assert.equal(speech.pending, true, 'the replacement is pending');
+    void speech.alert('a', 'Car ahead.', 'en', new Date(Date.now() + 5000).toISOString());
+    assert.equal(speech.pending, true);
+    next('stop').resolve(); next('stop').resolve(); await flush();
+    next('speak').options.onDone(); await flush();
+    assert.equal(speech.pending, false);
+  }
+});

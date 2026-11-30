@@ -226,7 +226,9 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
         await stop();
         // Only a finished recording leaves here; the flow discards it once sent.
         if (!keep && recorder.uri !== previous) remove(recorder.uri);
-        await bounded(deps.setAudioMode({ allowsRecording: false }), LIMITS.stop).catch(() => {});
+        // Playback keeps working on a silenced iPhone, as speech.ts sets it, so that a safety
+        // warning preparing its audio meanwhile is not switched to a mode that mutes it.
+        await bounded(deps.setAudioMode({ allowsRecording: false, playsInSilentMode: true }), LIMITS.stop).catch(() => {});
       }
       release();
     }
