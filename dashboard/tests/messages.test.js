@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
-import { draftFor, dropDraft, editDraft, failSend, finishSend, keepDrafts, messageLength, pollWhileVisible, sendAttempt, sendMessage, startSend, statusLabel, unheardIncoming } from '../src/lib/messages.js';
+import { clientId, draftFor, dropDraft, editDraft, failSend, finishSend, keepDrafts, messageLength, pollWhileVisible, sendAttempt, sendMessage, startSend, statusLabel, unheardIncoming } from '../src/lib/messages.js';
 
 const first = { text: 'Hello', clientId: 'id-1' };
 
@@ -74,6 +74,25 @@ test('a retry of the same text keeps its client ID, and changed text gets a new 
   assert.equal(sendAttempt(first, 'Hello', makeId).clientId, 'id-1');
   // The server answers a repeated ID with the stored message, which would silently drop an edit.
   assert.deepEqual(sendAttempt(first, 'Hello again', makeId), { text: 'Hello again', clientId: 'id-2' });
+});
+
+test('a message ID is a v4 UUID, also where the browser has no randomUUID (plain-HTTP LAN addresses)', () => {
+  const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const fill = bytes => { bytes.fill(0xff); return bytes; };
+  assert.equal(clientId({ getRandomValues: fill }), 'ffffffff-ffff-4fff-bfff-ffffffffffff');
+  assert.match(clientId({ getRandomValues: bytes => globalThis.crypto.getRandomValues(bytes) }), v4);
+  assert.equal(clientId({ randomUUID: () => 'from-browser', getRandomValues: fill }), 'from-browser');
+  const ids = new Set(Array.from({ length: 50 }, () => clientId({ getRandomValues: bytes => globalThis.crypto.getRandomValues(bytes) })));
+  assert.equal(ids.size, 50);
+  // The default uses the page's crypto, whichever way it can.
+  const original = Object.getOwnPropertyDescriptor(globalThis.crypto, 'randomUUID') ?? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(globalThis.crypto), 'randomUUID');
+  Object.defineProperty(globalThis.crypto, 'randomUUID', { value: undefined, configurable: true });
+  try {
+    assert.match(sendAttempt(null, 'Hello').clientId, v4);
+  } finally {
+    delete globalThis.crypto.randomUUID;
+    if (!globalThis.crypto.randomUUID) Object.defineProperty(globalThis.crypto, 'randomUUID', original);
+  }
 });
 
 test('length counts a line break as the two characters the form upload sends', () => {
