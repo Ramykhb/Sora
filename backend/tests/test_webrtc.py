@@ -1,5 +1,5 @@
 import asyncio
-from time import monotonic
+from time import monotonic, process_time
 from uuid import UUID
 import numpy as np
 import pytest
@@ -12,8 +12,15 @@ from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription, V
 from av import VideoFrame
 
 
-@pytest.mark.parametrize("width,height", [(1280, 720), (1920, 1080)])
-def test_webrtc_relays_continuous_video_and_samples_once_per_second(client, monkeypatch, width, height):
+@pytest.mark.parametrize("width,height,search_mode", [
+    (1280, 720, "none"), (1920, 1080, "none"), (1280, 720, "local"), (1280, 720, "cloud"),
+])
+def test_webrtc_relays_continuous_video_and_samples_once_per_second(client, monkeypatch, width, height, search_mode):
+    from app.services.ai import gemini
+    from app.services.sessions import get_session
+    from app.services.streaming import guided_search
+    from app.services.watch import checks
+
     api, _ = client
     sid = UUID(create(api))
     monkeypatch.setattr(settings, "sample_interval_seconds", 1.0)
@@ -23,6 +30,33 @@ def test_webrtc_relays_continuous_video_and_samples_once_per_second(client, monk
     import cv2
     from pathlib import Path
     image = cv2.resize(cv2.imread(str(Path(__file__).parent / "fixtures/astronaut.jpg")), (width, height))
+    cloud_calls = []
+    privacy_ms = []
+    if search_mode == "cloud":
+        from app.services.frames import processing
+
+        prepare_image = processing.prepare_image
+        monkeypatch.setattr(gemini, "configured", lambda: True)
+        monkeypatch.setattr(checks, "next_cloud", 0.0)
+
+        def timed_prepare(content, **kwargs):
+            started = monotonic()
+            try:
+                return prepare_image(content, **kwargs)
+            finally:
+                if "max_side" in kwargs:
+                    privacy_ms.append(round((monotonic() - started) * 1000, 1))
+
+        async def mock_find(content, *args, **kwargs):
+            cloud_calls.append(monotonic())
+            approved = cv2.imdecode(np.frombuffer(content, np.uint8), 1)
+            assert max(approved.shape[:2]) <= settings.gemini_image_max_side
+            await asyncio.sleep(.1)
+            return gemini.GeminiAnswer(answer="Match", uncertain=False, object_status="visible",
+                                       object_horizontal="right", object_vertical="middle")
+
+        monkeypatch.setattr(processing, "prepare_image", timed_prepare)
+        monkeypatch.setattr(gemini, "ask_image", mock_find)
 
     class Camera(VideoStreamTrack):
         async def recv(self):
@@ -62,14 +96,35 @@ def test_webrtc_relays_continuous_video_and_samples_once_per_second(client, monk
             initial = streams.states[sid].sampled
             latest = cv2.imdecode(np.frombuffer(streams.states[sid].latest, np.uint8), 1)
             assert latest.shape[:2] == (height, width), "OCR sampling must retain source detail"
-            count, start = 0, monotonic()
+            state = streams.states[sid]
+            if search_mode != "none":
+                state.watch_probe_at = 0
+                session = await get_session(sid)
+                request = "Help me find a chair" if search_mode == "local" else "Help me find a red chair"
+                reply = guided_search.command(sid, session, streams, request, "en")
+                assert reply["search"]["mode"] == search_mode
+            count, start, cpu = 0, monotonic(), process_time()
+            position_ms = None
+            detector_samples = {}
+            queue_high = 0
             while monotonic() - start < 5:
                 await asyncio.wait_for(track.recv(), 3)
                 count += 1
-            state = streams.states[sid]
+                if observation := state.observation:
+                    detector_samples[observation["captured_at"]] = observation["latency_ms"]
+                queue_high = max(queue_high, state.detection_queue.qsize())
+                if position_ms is None and state.guided_search and state.guided_search.status == "centered":
+                    position_ms = (monotonic() - start) * 1000
             measured_fps = count / (monotonic() - start)
-            print(f"{width}×{height} source → 720p preview: {measured_fps:.1f} fps, input {streams.status(sid)['received_fps']}")
+            detection_ms = sum(detector_samples.values()) / max(1, len(detector_samples))
+            print(f"{width}×{height} {search_mode} → 720p: {measured_fps:.1f} fps, CPU {process_time()-cpu:.2f}s, "
+                  f"detect {detection_ms:.1f}ms, position {round(position_ms) if position_ms is not None else 'n/a'} ms, "
+                  f"cloud calls {len(cloud_calls)}, privacy {privacy_ms} ms, detection queue {queue_high}")
             assert measured_fps >= (27 if width == 1280 else 12), "720p capture must sustain approximately 30 fps"
+            if search_mode == "local":
+                assert position_ms is not None
+            if search_mode == "cloud":
+                assert len(cloud_calls) == 1, (state.guided_search.wire(), state.guided_search.last_cloud)
             assert 4 <= state.sampled - initial <= 6
             if width == 1280:
                 assert streams.status(sid)["received_fps"] >= 27

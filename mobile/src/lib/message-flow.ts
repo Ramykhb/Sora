@@ -3,7 +3,7 @@
 import type { ContactInfo, Inbox, InboxMessage } from './api';
 import { composeTarget, isCancel, matchContacts, messageQuery, yesNo } from './message-intent';
 import { messageText, type MessageKey } from './message-text';
-import { isWatchQuestion, normalize, parse, voiceInput } from './voice-commands';
+import { guidedSearchAction, isWatchQuestion, normalize, parse, voiceInput } from './voice-commands';
 import { speechLanguage, type VoiceLanguage } from './voice-language';
 
 export type Recording = { uri: string };
@@ -159,7 +159,7 @@ export class MessageFlow {
   hear(transcript: string): boolean {
     const text = transcript.trim();
     if (!text) return false;
-    if (isWatchQuestion(text) && (this.step || this.runningOn())) return true;
+    if ((isWatchQuestion(text) || guidedSearchAction(text)) && (this.step || this.runningOn())) return true;
     // What runs on after a recording was meant for the contact, so it must not reach the
     // assistant. Commands, and anything said to Sora by name, are still the app's.
     const input = voiceInput(text);

@@ -9,7 +9,7 @@ export function parseWalkingRoute(text: string) {
 export type RoutePlayback = { text: string; language: string; route: NonNullable<ReturnType<typeof parseWalkingRoute>>; index: number; full: boolean };
 
 // local: use the phone voice. private: never let a cloud model hear the text.
-type SayOptions = { local?: boolean; private?: boolean };
+type SayOptions = { local?: boolean; private?: boolean; stillRelevant?: () => boolean };
 type Driver = {
   stop: () => Promise<void>;
   speak: (text: string, options: SayOptions & { language: string; urgent?: boolean; dynamicAlert?: boolean; onDone?: () => void; onStopped?: () => void; onError?: (error: Error) => void }) => void | Promise<void>;
@@ -144,7 +144,7 @@ export class SpeechController {
       // Not awaited: stopping must settle the result even if the driver never returns.
       void (async () => {
         await this.driver.stop();
-        if (generation !== this.generation) { failed(); return; }
+        if (generation !== this.generation || options.stillRelevant?.() === false) { failed(); return; }
         await this.driver.speak(text, { ...options, language, onDone: () => finish(true), onStopped: failed, onError: failed });
       })().catch(failed).finally(ended);
     });

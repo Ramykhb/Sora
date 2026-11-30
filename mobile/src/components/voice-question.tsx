@@ -9,7 +9,7 @@ import { useAuth } from '@/providers/auth';
 import type { Answer, Language, Scope } from '@/lib/api';
 import { Action, useUI } from './controls';
 
-export function VoiceQuestion({ sessionId, language, scope, onAnswer, onError, disabled }: { sessionId: string; language: Language; scope: Scope; onAnswer: (answer: Answer) => void; onError: (message: string) => void; disabled: boolean }) {
+export function VoiceQuestion({ sessionId, language, scope, onAnswer, onError, onCommand, disabled }: { sessionId: string; language: Language; scope: Scope; onAnswer: (answer: Answer) => void; onError: (message: string) => void; onCommand?: (transcript: string) => Promise<boolean>; disabled: boolean }) {
   const ui = useUI();
   const { api } = useAuth();
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -57,6 +57,7 @@ export function VoiceQuestion({ sessionId, language, scope, onAnswer, onError, d
         } else form.append('audio', { uri: recorder.uri, name: 'question.m4a', type: 'audio/mp4' } as unknown as Blob);
         form.append('language', language); form.append('scope', scope);
         const transcript = await api.upload<{ text: string }>('/speech/transcriptions', form);
+        if (mounted.current && await onCommand?.(transcript.text)) return;
         const answer = await api.request<Answer>(`/sessions/${sessionId}/questions`, 'POST', {
           question: transcript.text, language, scope, source: 'audio',
           location: await questionLocation(transcript.text),

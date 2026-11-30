@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import logging
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 from time import monotonic
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -13,6 +14,9 @@ from app.services.events import events
 from app.services.streaming.quality import prefer_h264
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from app.services.streaming.guided_search import Search
 
 
 @dataclass
@@ -47,6 +51,7 @@ class LiveState:
     obstacle_worker: asyncio.Task | None = None
     obstacle_error: str | None = None
     watch_probe_at: float = 0.0
+    guided_search: "Search | None" = None
     stop_sign_worker: asyncio.Task | None = None
     stop_sign_error: str | None = None
     stop_sign_alert_at: float = float("-inf")
@@ -178,6 +183,10 @@ class Streams:
                 }
                 state.observation = observation
                 state.observation_content = content
+                if state.guided_search is not None:
+                    from app.services.streaming.guided_search import observe
+
+                    observation = observe(session_id, state, observation)
                 events.publish(session_id, observation)
                 if session.alerts_enabled and (not gemini.obstacles_configured() or state.obstacle_error):
                     view = SimpleNamespace(
@@ -283,12 +292,15 @@ class Streams:
 
     async def detect_obstacles(self, session_id, state):
         from app.services.ai import gemini
+        from app.services.streaming.guided_search import maintain
         from app.services.watch import checks
 
         # Separate from local detection/storage. No overlapping calls or backlog.
         await asyncio.sleep(settings.gemini_obstacle_interval_seconds)
         while True:
             started = monotonic()
+            if state.guided_search is not None:
+                maintain(session_id, state, self)
             try:
                 if gemini.obstacles_configured():
                     async with asyncio.timeout(settings.gemini_walking_max_age_seconds):
@@ -511,6 +523,10 @@ class Streams:
             return
         from app.services.watch import checks
 
+        if state.guided_search is not None:
+            from app.services.streaming.guided_search import end
+
+            end(session_id, state, "camera_ended")
         checks.disconnect(state.connection_id)
         state.updated.set()
         tasks = [

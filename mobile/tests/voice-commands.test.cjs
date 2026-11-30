@@ -5,7 +5,7 @@ const ts = require('typescript');
 const vm = require('node:vm');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
 const { VoiceLevelMeter } = require('../src/lib/voice-level.ts');
-const { voiceCommand, voiceInput, isWatchManagement, VoiceAudioGate } = require('../src/lib/voice-commands.ts');
+const { guidedSearchAction, voiceCommand, voiceInput, isWatchManagement, VoiceAudioGate } = require('../src/lib/voice-commands.ts');
 const { SpeechController } = require('../src/lib/speech-policy.ts');
 const { HostedFlow } = require('../src/lib/message-host.ts');
 
@@ -99,10 +99,10 @@ test('listening stays paused until every audio user releases it', () => {
 });
 
 const providerSource = ts.transpileModule(fs.readFileSync(require.resolve('../src/providers/voice-commands.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en', watchApi } = {}) {
+function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en', watchApi, vibration = false } = {}) {
   const effects = [], cleanups = [], listeners = new Map(), navigation = [], starts = [], spoken = [], spokenLanguages = [], statuses = [], timers = new Map();
   const speaking = [], appListeners = [], events = [], announcements = [];
-  const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, language };
+  const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, language, vibration };
   const preferenceUpdates = [];
   const sosCalls = [];
   const gate = new VoiceAudioGate();
@@ -156,12 +156,14 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
       };
       if (name === 'react-native') return { Platform: { OS: 'ios' }, AppState: appState, AccessibilityInfo: { announceForAccessibility(text) { announcements.push(text); } } };
       if (name === 'expo') return { requireOptionalNativeModule: () => native ? {} : null };
+      if (name === 'expo-haptics') return { selectionAsync: async () => events.push('acquired'), impactAsync: async () => events.push('centered'), ImpactFeedbackStyle: { Light: 'light' } };
       if (name === 'expo-router') return { router: { navigate: route => navigation.push(route) } };
       if (name === './auth') return { useAuth: () => ({ ready: true, tokens: watchApi?.tokens ?? {}, api: watchApi, serverUrl: watchApi?.baseUrl }) };
       if (name === './preferences') return { usePreferences: () => ({ preferences, update(value) { preferenceUpdates.push(value); Object.assign(preferences, value); } }) };
       if (name === '@/lib/emergency') return { shareSOSLocation: async () => { sosCalls.push(true); return 'Your location email was submitted to your SOS contact.'; } };
       if (name === '@/lib/voice-level') return { voiceLevel: meter };
-      if (name === '@/lib/voice-commands') return { voiceAudioGate: gate, voiceInput, isWatchManagement };
+      if (name === '@/lib/voice-commands') return { voiceAudioGate: gate, voiceInput, isWatchManagement, guidedSearchAction };
+      if (name === '@/lib/guided-search') return require('../src/lib/guided-search.ts');
       if (name === '@/lib/watch-delivery') return require('../src/lib/watch-delivery.ts');
       if (name === '@/lib/message-intent') return require('../src/lib/message-intent.ts');
       if (name === '@/hooks/use-message-flow') return { useMessageFlow(options) { flowOptions = options; flow ??= new HostedFlow(messageDriver, () => events.push('reset')); return flow; } };
@@ -481,6 +483,7 @@ async function voiceStartCamera(granted, { active = false, sessionStatus = 'acti
       if (name === '@/lib/voice-language') return { ...require('../src/lib/voice-language.ts'), voiceLanguage: () => 'en' };
       if (name === '@/lib/speech') return { speech: { async answer(text) { spoken.push(text); }, async stop() {}, async alert(...args) { alerts.push(args); }, getRoutePlayback: () => null, subscribeRoute: () => () => {} } };
       if (name === '@/lib/live') return { connectLive: (_, path, handler) => { liveEvent = handler; return { close() {} }; } };
+      if (name === '@/hooks/use-guided-search') return { useGuidedSearch: () => ({ connection() {}, camera() {}, onEvent() {} }) };
       if (name === '@/lib/camera-feedback') return { cameraFeedback: () => null, isHistoricalQuestion: () => false };
       if (name === '@/lib/question-location') return { questionLocation: async () => ({ latitude: 33.89, longitude: 35.5 }) };
       return {};
@@ -1389,6 +1392,185 @@ test('wake-prefixed visual watch requests route to the assistant in three langua
   ]) assert.deepEqual(voiceInput(phrase), { kind: 'question', question: phrase });
   assert.equal(isWatchManagement('Hey Sora did you say stop all watches'), false);
   assert.equal(isWatchManagement('Hey Sora yes'), false);
+});
+
+test('only explicit guided commands are routed in English, French and Lebanese Arabic', () => {
+  for (const [phrase, action] of [
+    ['Hey Sora, help me find my laptop', 'start'],
+    ['Hé Sora, aide-moi à trouver mon ordi', 'start'],
+    ['يا سورا، ساعدني لاقي القنينة', 'start'],
+    ['Continue searching', 'control'],
+    ['Arrête de chercher', 'control'],
+    ['اختار يلي بالنص', 'control'],
+    ['شو عم تفتش عليه؟', 'status'],
+  ]) {
+    assert.equal(guidedSearchAction(phrase), action, phrase);
+    assert.deepEqual(voiceInput(phrase), { kind: 'question', question: phrase });
+  }
+  for (const phrase of ['Where is my laptop?', 'Alert me when you see a laptop', 'Tell me when the laptop screen turns on',
+    'Help me find the laptop I saw yesterday', 'Aide-moi à trouver le sac vu hier', 'ساعدني لاقي اللابتوب اللي شفته امبارح',
+    'Guide me to the nearest hospital', 'Guide me to Starbucks', 'Help me find the laptop at 2:30 PM',
+    'Start route to the nearest park', 'yes']) {
+    assert.equal(guidedSearchAction(phrase), null, phrase);
+  }
+});
+
+const cueTime = ms => new Date(ms).toISOString();
+function searchCue(revision, message, status = 'visible', at = 11000, life = 20000) {
+  return {
+    id: 'search', revision, message, status, observed_at: cueTime(at), updated_at: cueTime(at),
+    evidence_until: cueTime(at + life), expires_at: cueTime(at + 120000), language: 'en',
+  };
+}
+
+test('guided cues deduplicate revisions, respect vibration, and invalidate speech before playback', async () => {
+  const { GuidedDelivery } = require('../src/lib/guided-search.ts');
+  const delivery = new GuidedDelivery();
+  const right = searchCue(2, 'Laptop on the right.');
+  delivery.offer(right);
+  const original = delivery.take(11000, true, false);
+  assert.equal(original.haptic, null);
+  for (let i = 0; i < 20; i++) {
+    delivery.offer(right);
+    assert.equal(delivery.take(12000 + i * 300, true, true), null);
+  }
+  delivery.offer(searchCue(3, 'Laptop centered.', 'centered', 15000));
+  assert.equal(original.isCurrent(15000), false);
+  const center = delivery.take(15000, false, true);
+  assert.equal(center.haptic, 'centered');
+  assert.equal(center.message, null);
+  assert.equal(center.isCurrent(35000), false);
+  delivery.offer(null);
+  assert.equal(center.isCurrent(16000), false);
+});
+
+test('speech skips a guided cue superseded while the previous audio is stopping', async () => {
+  let release;
+  const spoken = [];
+  const speech = new SpeechController({
+    stop: () => new Promise(resolve => { release = resolve; }),
+    speak: text => spoken.push(text),
+  });
+  let fresh = true;
+  const result = speech.say('Target on the right.', 'en', { stillRelevant: () => fresh });
+  fresh = false;
+  release();
+  assert.equal(await result, false);
+  assert.deepEqual(spoken, []);
+});
+
+test('explicit searches bypass snapshot routing and respect the focused live camera', async () => {
+  const app = await listening({ watchApi: watchInbox(), questionsEnabled: false });
+  const context = app.view.props.value;
+  const commands = [];
+  const unregister = context.registerSearch(async phrase => {
+    commands.push(phrase);
+    return { search: null, message: 'Searching for the laptop.', language: 'en' };
+  });
+  final(app, 'Hey Sora help me find the laptop'); await flush();
+  assert.deepEqual(commands, ['Hey Sora help me find the laptop']);
+  app.finishSpeech();
+  unregister();
+  final(app, 'Stop searching'); await flush();
+  assert.match(app.spoken.at(-1), /Start a live camera session/);
+  app.cleanup();
+});
+
+test('guided search discards outdated positions while speech is busy and yields to obstacle alerts', async () => {
+  const app = await listening({ watchApi: watchInbox(), vibration: true });
+  const context = app.view.props.value;
+  app.speech.rememberAnswer('An ordinary scene answer.', 'en');
+  const release = app.gate.playback('An ordinary scene answer.');
+  context.offerSearch(searchCue(2, 'Laptop on the right.'));
+  app.tick(); await flush();
+  assert.deepEqual(app.spoken, []);
+  context.offerSearch(searchCue(3, 'Laptop on the left.', 'visible', 12000));
+  app.tick(); await flush();
+  release(); app.advance(1600); app.tick(); await flush();
+  assert.deepEqual(app.spoken, ['Laptop on the left.']);
+  assert.equal(app.events.filter(value => value === 'acquired').length, 1);
+  await app.speech.alert('hazard-during-search', 'Obstacle ahead.', 'en', new Date(Date.now() + 10000).toISOString());
+  assert.equal(app.spoken.at(-1), 'Obstacle ahead.');
+  app.finishSpeech();
+  context.offerSearch(searchCue(3, 'Laptop on the left.', 'visible', 12000));
+  app.tick(); await flush();
+  assert.equal(app.spoken.filter(value => value === 'Laptop on the left.').length, 1);
+  assert.equal(await app.speech.repeatLastAnswer(), true);
+  assert.equal(app.spoken.at(-1), 'An ordinary scene answer.');
+  app.cleanup();
+});
+
+test('search cues and commands wait out a consent dialogue and do not enter voice recordings', async () => {
+  const app = await listening({ watchApi: watchInbox(), vibration: true });
+  const context = app.view.props.value;
+  const commands = [];
+  context.registerSearch(async phrase => { commands.push(phrase); return { search: null, message: 'None', language: 'en' }; });
+  await announce(app);
+  final(app, 'Hey Sora stop searching'); await flush();
+  assert.equal(app.flow.active, true);
+  assert.deepEqual(commands, []);
+  app.flow.stop();
+  app.advance(2500);
+  await composing(app); await countdown(app);
+  const release = app.gate.suspend();
+  context.offerSearch(searchCue(3, 'Laptop centered.', 'centered', 14000, 1400));
+  app.tick(); await flush();
+  assert.equal(app.spoken.some(text => text === 'Laptop centered.'), false);
+  assert.equal(app.events.includes('centered'), false);
+  release();
+  final(app, 'Hey Sora stop searching'); await flush();
+  assert.deepEqual(commands, []);
+  app.messages.records[0].resolve({ kind: 'recorded', recording: { uri: 'file:///reply.m4a' } });
+  await flush(); app.advance(3000); app.tick(); await flush();
+  assert.equal(app.spoken.some(text => text === 'Laptop centered.'), false);
+  app.cleanup();
+});
+
+test('guided search drops camera evidence at disconnect and rejects events after account changes', async () => {
+  const filename = require.resolve('../src/hooks/use-guided-search.ts');
+  const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const exports = {};
+  const effects = [], cues = [], calls = [];
+  const api = { baseUrl: 'https://test.sora.example', tokens: { user: { id: 'owner' } } };
+  api.request = async (...args) => {
+    calls.push(args);
+    return { search: null, message: 'Searching.', language: 'en' };
+  };
+  vm.runInNewContext(source, {
+    exports,
+    require(name) {
+      if (name === 'react') return {
+        useCallback: fn => fn, useMemo: fn => fn(), useEffect: effect => effects.push(effect),
+        useRef: current => ({ current }), useState: initial => [initial, () => {}],
+      };
+      if (name === 'react-native') return { AppState: { currentState: 'active' } };
+      if (name === '@/lib/guided-search') return require('../src/lib/guided-search.ts');
+      if (name === '@/lib/voice-commands') return { guidedSearchAction };
+      if (name === '@/providers/voice-commands') return { useVoiceCommands: () => ({ offerSearch: cue => cues.push(cue), registerSearch: () => () => {} }) };
+      if (name === '@/providers/auth') return { useAuth: () => ({ api, serverUrl: api.baseUrl, tokens: api.tokens }) };
+      throw new Error('Unexpected import ' + name);
+    },
+  });
+  const search = exports.useGuidedSearch('live-session', 'en');
+  const cleanups = effects.map(effect => effect());
+  await search.send('Help me find a laptop');
+  assert.deepEqual(calls, [], 'a fresh camera is required to start');
+  search.camera(true);
+  await search.send('Help me find a laptop');
+  assert.equal(calls[0][0], '/sessions/live-session/stream/guided-search');
+  const right = searchCue(2, 'Laptop on the right.');
+  const left = searchCue(3, 'Laptop on the left.', 'visible', 12000);
+  search.onEvent({ guided_search: right });
+  search.camera(false);
+  search.onEvent({ guided_search: left });
+  search.camera(true);
+  search.onEvent({ guided_search: right });
+  search.onEvent({ guided_search: left });
+  assert.deepEqual(cues, [right, null, left]);
+  api.tokens = { user: { id: 'other-owner' } };
+  search.onEvent({ guided_search: searchCue(4, 'Laptop centered.', 'centered', 13000) });
+  assert.deepEqual(cues, [right, null, left]);
+  cleanups.forEach(cleanup => cleanup?.());
 });
 
 test('watch notices stay pending through message recording and recorded tails cannot change watches', async () => {

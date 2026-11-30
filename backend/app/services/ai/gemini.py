@@ -20,7 +20,7 @@ class GeminiAnswer(BaseModel):
     matched_alert_ids: list[str] = Field(default_factory=list, max_length=20)
     visible_path: Literal["unobstructed", "blocked", "unknown"] | None = None
     visible_path_distance: ObjectDistance | Literal["unknown"] | None = None
-    object_status: Literal["visible", "not_visible", "uncertain"] | None = None
+    object_status: Literal["visible", "not_visible", "uncertain", "ambiguous"] | None = None
     object_horizontal: Literal["left", "center", "right", "unknown"] | None = None
     object_vertical: Literal["top", "middle", "bottom", "unknown"] | None = None
     object_distance: ObjectDistance | Literal["unknown"] | None = None
@@ -57,7 +57,7 @@ async def ask_obstacles(image: bytes, language: str, *, watches=None):
     )
 
 
-async def ask_image(image: bytes, question: str, language: str, *, automatic_obstacles=False, watches=None):
+async def ask_image(image: bytes, question: str, language: str, *, automatic_obstacles=False, watches=None, guided=False):
     keys = api_keys()
     if not keys or (not automatic_obstacles and not settings.gemini_enabled):
         raise BackendError("Gemini is not configured", 503, "gemini_not_configured")
@@ -121,9 +121,10 @@ async def ask_image(image: bytes, question: str, language: str, *, automatic_obs
             "its position in the image; never state a precise distance. Use unknown when depth cannot be "
             "judged. Never tell the user how to walk or reach it. For answer, provide "
             "one short supporting visual description or the specific reason identification is uncertain; "
-            "the server adds the visibility/location statement. Set uncertain=true unless a match and its "
-            "position are clear. Return all object fields."
+            "the server adds the visibility/location statement. Return all object fields."
         )
+        if not guided:
+            instructions += " Set uncertain=true unless a match and its position are clear."
         properties.update({
             "object_status": {"type": "string", "enum": ["visible", "not_visible", "uncertain"]},
             "object_horizontal": {"type": "string", "enum": ["left", "center", "right", "unknown"]},
@@ -131,6 +132,15 @@ async def ask_image(image: bytes, question: str, language: str, *, automatic_obs
             "object_distance": {"type": "string", "enum": [*BANDS, "unknown"]},
         })
         required.extend(["object_status", "object_horizontal", "object_vertical", "object_distance"])
+        if guided:
+            instructions += (
+                " For continuous visual search, use object_status=ambiguous when several objects meet the "
+                "full description, with unknown positions. Do not identify ownership or choose one. "
+                "Distinguish a well-lit, usable view that clearly lacks a match (not_visible, uncertain=false) "
+                "from blur, a cut-off view, or a possible match (uncertain, uncertain=true). "
+                "Use center and middle only when the object's center is in the central quarter of each axis."
+            )
+            properties["object_status"]["enum"].append("ambiguous")
     watches = watches if automatic_obstacles and watches else []
     allowed_watch_ids = {watch["id"] for watch in watches}
     if watches:
@@ -181,6 +191,8 @@ async def ask_image(image: bytes, question: str, language: str, *, automatic_obs
             result.object_status, result.object_horizontal, result.object_vertical, result.object_distance,
         )):
             raise ValueError("Missing object visibility, position or distance")
+        if not guided and result.object_status == "ambiguous":
+            raise ValueError("Unexpected guided search status")
         return result
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise BackendError("Gemini analysis unavailable", 503, "gemini_unavailable") from exc

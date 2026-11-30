@@ -45,6 +45,14 @@ Set the session field “watches_enabled” through session creation or PATCH. T
 
 The same command parser is used for text and camera voice questions. See [Sora Watch behavior and limits](sora-watch.md).
 
+## Guided Search
+
+- **POST /sessions/{session_id}/stream/guided-search** accepts “command” (up to 240 characters) and “language” (en/fr/ar). The session owner can start, pause, continue, cancel, choose a match, or ask for status. The response includes “search” (an update or null), “message”, and “language”. Starting requires a fresh camera view and replaces any existing search on that camera connection.
+- **GET /sessions/{session_id}/stream/guided-search** returns the owner’s current “search”, or null if there is no active search. Use it after reconnecting the events socket.
+- Owners receive search updates through the existing session events socket. A “guided_search” payload can appear on an observation or on a standalone event. “revision” changes with confirmed guidance. “observed_at” records evidence capture time and “evidence_until” bounds its use. “expires_at” is the search deadline.
+
+The session questions endpoint continues to handle snapshot descriptions, object questions, older evidence, and Watch requests. See [Guided Search commands and limitations](guided-search.md).
+
 ## Contacts and messages
 
 All endpoints require a bearer token and act only on the signed-in account's contacts and messages; administrators have no extra access. A contact grants messaging only, never access to sessions, images, questions or alerts.

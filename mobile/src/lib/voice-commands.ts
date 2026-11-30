@@ -1,3 +1,5 @@
+import { isHistoricalQuestion } from './camera-feedback';
+
 // Stream/listening controls require the SORA wake word; explicit playback/SOS phrases work directly.
 // Commands are understood in English, Arabic and French, in every combination of script and accents.
 export type StreamCommand = 'pause-stream' | 'resume-stream' | 'stop-stream' | 'enable-obstacle-detection' | 'disable-obstacle-detection';
@@ -42,6 +44,21 @@ export function isWatchQuestion(transcript: string) {
     || /^(?:watch|surveille|راقب) .+ (?:when|whenever|every time|if|quand|si|lorsque|chaque fois que|لما|عندما|اذا|كلما) /.test(words)
     || /^(?:please )?(?:(?:alert|notify|tell|warn) me|let me know) (?:when|if|whenever|every time|once|on|upon)(?: |$)|^(?:alerte moi|previens moi|avertis moi|dis moi) (?:quand|si|lorsque|chaque fois que)(?: |$)|^(?:نبهني|اخبرني|خبرني|حذرني) (?:عندما|اذا|لما|كلما)(?: |$)/.test(words)
     || /^(?:check|read|tell me what|verifie|lis|dis moi ce que|افحص|اقرا|خبرني شو|اخبرني ماذا) .+ (?:in|every|dans|toutes? les?|بعد|كل) .+(?:minutes?|hours?|heures?|دقيقه|دقائق|دقايق|ساعه|ساعات)/.test(words);
+}
+// Route only explicit search phrases. The server validates targets and owns the search state.
+export function guidedSearchAction(transcript: string): 'start' | 'status' | 'control' | null {
+  const { words } = parse(transcript);
+  if (/^(?:what are you looking for|where is the search target|how is the search going|que cherches tu|ou est la cible|شو عم تدور عليه|شو عم تفتش عليه|وين الهدف)$/.test(words)) return 'status';
+  if (/^(?:stop searching|cancel (?:the )?search|pause (?:the )?search|(?:continue|resume|keep) searching|arrete de chercher|annule la recherche|mets la recherche en pause|continue a chercher|reprends la recherche|(?:وقف|اوقف) البحث(?: موقتا)?|وقف تدور|وقف التفتيش|علق البحث|كمل البحث|كمل دور|تابع البحث)$/.test(words)
+    || /^(?:(?:choose|select) (?:the one (?:on|in) )?(?:the )?(?:left|center|right)|choisis (?:celui|celle) (?:a gauche|au centre|a droite)|اختار (?:اللي|يلي) (?:عاليسار|عالشمال|بالنص|عاليمين))$/.test(words)) return 'control';
+  const match = /^(help me (?:find|locate)|guide me to|keep looking for|aidez? moi a (?:trouver|chercher)|guide moi vers|continue a chercher|ساعدني (?:في )?(?:الاقي|لاقي|ايجاد|العثور علي)|دلني علي|ضل دور علي|كمل دور علي) (.+)$/.exec(words);
+  if (!match) return null;
+  const [, verb, target] = match;
+  if (isHistoricalQuestion(transcript)) return null;
+  if (/\b(?:earlier|yesterday|ago|previously|before|last|remember|hier|precedent|avant|restaurant|hospital|pharmacy|station|airport|street|address|directions|route|home|work|maison|hopital|pharmacie|gare|rue|nearest|closest|nearby|near me|plus proche|pres de moi)\b|امس|امبارح|البارحه|قبل|سابق|الطريق|المسار|للبيت|مستشفي|صيدليه|شارع|عنوان/.test(target)) return null;
+  if (/^(?:guide me to|guide moi vers|دلني علي)$/.test(verb) &&
+    !/^(?:(?:my|the|a|an|mon|ma|mes|le|la|les|un|une) )?(?:laptops?|bottles?|chairs?|backpacks?|(?:cell |mobile )?phones?|keys|glasses|ordinateur(?: portable)?|ordi|bouteille|chaise|sac a dos|telephone|cles|lunettes|(?:ال)?(?:لابتوب|لاب توب|قنينه|زجاجه|كرسي|شنطه ظهر|موبايل|تلفون|مفاتيح))$/.test(target)) return null;
+  return 'start';
 }
 function playbackCommand(transcript: string): PlaybackCommand | null {
   const { words } = parse(transcript);
@@ -90,7 +107,7 @@ export function voiceInput(transcript: string): VoiceInput | null {
   // Alert memories are backend requests, even when addressed to Sora. Other
   // wake-prefixed phrases still belong to the local app-command dispatcher.
   if (hasSORAWakeWord(text)) {
-    if (isWatchQuestion(text)) {
+    if (isWatchQuestion(text) || guidedSearchAction(text)) {
       return { kind: 'question', question: text };
     }
     return { kind: 'command', action: voiceCommand(text) };

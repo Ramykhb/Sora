@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     enrichment_max_attempts: int = Field(default=3, ge=1, le=10)
     detection_watch_retention_days: int = Field(default=7, ge=1, le=30)
     watch_check_seconds: int = Field(default=10, ge=5, le=60)
+    guided_search_seconds: int = Field(default=120, ge=15, le=300)
+    guided_search_max_seconds: int = Field(default=300, ge=30, le=300)
     watch_batch_size: int = Field(default=3, ge=1, le=5)
     watch_max_duration_seconds: int = Field(default=14400, ge=3600, le=86400)
     enrichment_retry_seconds: float = Field(default=30, ge=1, le=3600)

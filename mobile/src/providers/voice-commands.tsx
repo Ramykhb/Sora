@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, AppState, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
+import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
 import type { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
-import { isWatchManagement, voiceAudioGate, voiceInput, type StreamCommand } from '@/lib/voice-commands';
+import { guidedSearchAction, isWatchManagement, voiceAudioGate, voiceInput, type StreamCommand } from '@/lib/voice-commands';
+import { GuidedDelivery, unavailableSearch, type GuidedCommandResult, type GuidedSearch } from '@/lib/guided-search';
 import { WatchDelivery } from '@/lib/watch-delivery';
-import type { WatchNotice } from '@/lib/api';
+import type { Answer, WatchNotice } from '@/lib/api';
 import { composeTarget, messageQuery, yesNo } from '@/lib/message-intent';
 import { useMessageFlow } from '@/hooks/use-message-flow';
 import { shareSOSLocation } from '@/lib/emergency';
@@ -13,7 +15,6 @@ import { voiceLevel } from '@/lib/voice-level';
 import { speech } from '@/lib/speech';
 import { serverSpeech } from '@/lib/server-speech';
 import { recognitionLanguage, speechLanguage, voiceText } from '@/lib/voice-language';
-import type { Answer } from '@/lib/api';
 import { useAuth } from './auth';
 import { usePreferences } from './preferences';
 
@@ -21,7 +22,16 @@ type QuestionHandler = (question: string) => Promise<Pick<Answer, 'answer' | 'la
 type QuestionTarget = { ask: QuestionHandler; contextKey?: string };
 type StreamHandler = (command: StreamCommand) => Promise<string>;
 type StreamTarget = { control: StreamHandler; isPaused: () => boolean };
-const Context = createContext<{ status: string; retry: () => void; setQuestionListening: (enabled: boolean) => void; registerStream: (control: StreamHandler, isPaused?: () => boolean) => () => void; refreshStreamState: () => void; registerQuestions: (ask: QuestionHandler, contextKey?: string) => () => void }>({ status: '', retry: () => {}, setQuestionListening: () => {}, registerStream: () => () => {}, refreshStreamState: () => {}, registerQuestions: () => () => {} });
+type SearchHandler = (phrase: string) => Promise<GuidedCommandResult>;
+const Context = createContext<{
+  status: string; retry: () => void; setQuestionListening: (enabled: boolean) => void;
+  registerStream: (control: StreamHandler, isPaused?: () => boolean) => () => void; refreshStreamState: () => void;
+  registerQuestions: (ask: QuestionHandler, contextKey?: string) => () => void;
+  registerSearch: (handle: SearchHandler) => () => void; offerSearch: (value: GuidedSearch | null) => void;
+}>({
+  status: '', retry: () => {}, setQuestionListening: () => {}, registerStream: () => () => {},
+  refreshStreamState: () => {}, registerQuestions: () => () => {}, registerSearch: () => () => {}, offerSearch: () => {},
+});
 // Nudges the phone's speech service toward commands in all three supported languages.
 const COMMAND_PHRASES = [
   'Hey Sora', 'Hé Sora', 'يا سورا',
@@ -31,6 +41,9 @@ const COMMAND_PHRASES = [
   'Hey Sora mute', 'Hey Sora unmute', 'Repeat that', 'Repeat the directions', 'Stop speaking',
   'Alert me when you detect', 'Alert me when you see', 'Hey Sora alert me when you detect a laptop',
   'Alert me when you detect a car', 'Alert me when you detect a stop sign', 'Start route to the nearest',
+  'Help me find my laptop', 'Stop searching', 'Continue searching', 'What are you looking for',
+  'Aide-moi à trouver', 'Arrête de chercher', 'Continue à chercher', 'Que cherches-tu',
+  'ساعدني لاقي', 'وقف البحث', 'كمل دور', 'شو عم تدور عليه',
   'Next step', 'Previous step', 'Show full route', 'Étape suivante', 'Étape précédente', 'Affiche l’itinéraire complet',
   'الخطوة التالية', 'الخطوة السابقة', 'اعرض المسار كاملاً',
   'Hey Sora repeat that', 'Hey Sora repeat the directions', 'Hey Sora stop speaking', 'Describe the scene',
@@ -72,6 +85,21 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
   const lastInput = useRef({ text: '', time: 0 });
   const questionTarget = useRef<QuestionTarget | null>(null);
+  const searchTarget = useRef<SearchHandler | null>(null);
+  const searchCue = useRef(new GuidedDelivery());
+  const wakeSearch = useRef<() => void>(() => {});
+  const offerSearch = useCallback((value: GuidedSearch | null) => {
+    searchCue.current.offer(value);
+    wakeSearch.current();
+  }, []);
+  const registerSearch = useCallback((handle: SearchHandler) => {
+    searchTarget.current = handle;
+    return () => {
+      if (searchTarget.current !== handle) return;
+      searchTarget.current = null;
+      searchCue.current.offer(null);
+    };
+  }, []);
   const asking = useRef(false);
   const sendingSOS = useRef(false);
   const questionGeneration = useRef(0);
@@ -136,13 +164,13 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
   const messageState = useRef({ enabled: messagesEnabled, speak: preferences.speak });
   useEffect(() => { messageState.current = { enabled: messagesEnabled, speak: preferences.speak }; }, [messagesEnabled, preferences.speak]);
   // Messages are brought up only when nothing else is said or asked, and nobody is speaking.
-  const audioAvailable = useCallback(() => {
-    const now = Date.now();
-    return messageState.current.speak && !speech.isMuted && AppState.currentState === 'active'
+  const audioIdle = useCallback(() => AppState.currentState === 'active'
       && !voiceAudioGate.paused && !voiceAudioGate.playing && !speech.pending
-      && !asking.current && !controllingStream.current && !sendingSOS.current && !utterance.current
-      && now - quietSince.current >= MESSAGE_QUIET_MS && now >= messagesHeldUntil.current;
-  }, []);
+      && !asking.current && !controllingStream.current && !sendingSOS.current && !utterance.current, []);
+  const quiet = useCallback(() => Date.now() - quietSince.current >= MESSAGE_QUIET_MS
+    && Date.now() >= messagesHeldUntil.current, []);
+  const audioAvailable = useCallback(() => messageState.current.speak && !speech.isMuted && audioIdle() && quiet(),
+    [audioIdle, quiet]);
   const canSpeak = useCallback(() => messageState.current.enabled && recognizerReady.current && audioAvailable(), [audioAvailable]);
   const messagesMuted = useCallback(() => speech.isMuted || !messageState.current.speak, []);
   // Muted, Sora cannot say it, so the screen and the screen reader do.
@@ -155,6 +183,33 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
   }, []);
   const messageProgress = useCallback((text: string | null) => setMessageStatus(text ?? ''), []);
   const flow = useMessageFlow({ enabled: messagesEnabled, canSpeak, muted: messagesMuted, notify: notifyMessages, progress: messageProgress });
+  useEffect(() => {
+    if (!ready || !userId || !foreground) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deliver = () => {
+      timer = undefined;
+      if (api.tokens?.user.id !== userId || api.baseUrl !== serverUrl) return;
+      const speak = messageState.current.speak && !speech.isMuted;
+      if (!speak && !preferences.vibration) return;
+      const cues = searchCue.current;
+      if (audioIdle() && quiet() && !flow.active) {
+        const cue = cues.take(Date.now(), speak, preferences.vibration);
+        if (cue?.haptic === 'acquired') void Haptics.selectionAsync().catch(() => {});
+        if (cue?.haptic === 'centered') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        if (cue?.message) void speech.say(cue.message, speechLanguage(cue.language), {
+          stillRelevant: () => cue.isCurrent(Date.now()) && AppState.currentState === 'active'
+            && api.tokens?.user.id === userId && api.baseUrl === serverUrl
+            && !flow.active && !utterance.current && !sendingSOS.current && !voiceAudioGate.paused,
+        }).catch(() => {});
+      }
+      if (cues.pending(Date.now())) timer = setTimeout(deliver, 240);
+    };
+    wakeSearch.current = () => {
+      if (timer === undefined) timer = setTimeout(deliver, 0);
+    };
+    wakeSearch.current();
+    return () => { clearTimeout(timer); wakeSearch.current = () => {}; };
+  }, [api, audioIdle, flow, foreground, preferences.speak, preferences.vibration, quiet, ready, serverUrl, userId]);
   const watchDelivery = useRef<{ owner?: string; server?: string; delivery: WatchDelivery } | null>(null);
   useEffect(() => {
     if (watchDelivery.current?.owner !== userId || watchDelivery.current?.server !== serverUrl) {
@@ -185,10 +240,12 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     if (!preferences.speak) flow.stop();
   }, [preferences.speak, flow]);
   useEffect(() => {
+    const cues = searchCue.current;
     speech.clearHistory();
     flow.reset();
     return () => {
       cancelQuestions();
+      cues.offer(null);
       speech.clearHistory();
       // Speech stops first, then the previous account's conversation is dropped.
       void speech.stop().catch(() => {});
@@ -201,7 +258,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     const sub = AppState.addEventListener('change', state => {
       setForeground(state === 'active');
       // Leaving the app ends the conversation, discards any recording and sends nothing more.
-      if (state !== 'active') flow.leave();
+      if (state !== 'active') { flow.leave(); searchCue.current.offer(null); }
     });
     return () => sub.remove();
   }, [flow]);
@@ -339,9 +396,10 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         if (!event.isFinal) utterance.current = true;
         const heard = voiceInput(transcript);
         const appCommand = heard?.kind === 'command' && !!heard.action;
+        const guided = guidedSearchAction(transcript);
         // A misheard echo of the message being read must not cut the reading off, and
         // during the countdown only an app command may stop it.
-        if (voiceAudioGate.playing && !interrupting && !flow.isEcho(transcript) && (flow.replying !== 'record' || appCommand)) {
+        if (voiceAudioGate.playing && !interrupting && !flow.isEcho(transcript) && !guided && (flow.replying !== 'record' || appCommand)) {
           // Interrupt on the first user partial result; do not wait for a final question.
           // Keep recognition running so the rest of that utterance is still captured.
           interrupting = true;
@@ -371,6 +429,29 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         const urgent = input.kind === 'command' && (input.action === 'send-sos-location' || input.action === 'mute');
         if (urgent && flow.replying === 'record') flow.stop();
         else if (flow.hear(transcript)) return;
+        if (guided && input.kind === 'question') {
+          if (controllingStream.current || sendingSOS.current || flow.active) return;
+          const target = searchTarget.current;
+          const report = (message: string, lang: typeof language, speak: boolean, result?: GuidedCommandResult) => {
+            if (result?.stillRelevant?.() === false) return;
+            if (!result?.stillRelevant) setStatus(message);
+            if (speak && audioIdle() && !flow.active && messageState.current.speak && !speech.isMuted) {
+              void speech.say(message, speechLanguage(lang), {
+                stillRelevant: () => result?.stillRelevant?.() !== false && !flow.active
+                  && !utterance.current && !sendingSOS.current && !voiceAudioGate.paused,
+              }).then(spoken => { if (spoken && result?.search && result.stillRelevant) searchCue.current.markSpoken(result.search); }).catch(() => {});
+            }
+          };
+          if (!target) { report(unavailableSearch(language), language, true); return; }
+          const current = () => !disposed && searchTarget.current === target
+            && api.tokens?.user.id === userId && api.baseUrl === serverUrl;
+          void target(transcript).then(reply => {
+            if (current()) report(reply.message, reply.language, guided === 'status' || reply.search?.message !== reply.message, reply);
+          }).catch(() => {
+            if (current()) report(voiceText('notAvailable', language), language, true);
+          });
+          return;
+        }
         if (input.kind === 'question' && isWatchManagement(transcript)) {
           if (controllingStream.current || sendingSOS.current || flow.active) return;
           controllingStream.current = true;
@@ -470,9 +551,9 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
       } catch { if (!disposed) fail('Unable to enable voice listening. Retry in Preferences.'); }
     })();
     return () => { disposed = true; recognizerReady.current = false; utterance.current = false; clearTimeout(levelTimer); voiceLevel.setListening(false); voiceAudioGate.setRecognitionState('off'); clearTimeout(timer); clearTimeout(utteranceTimer); subscriptions.forEach(sub => sub.remove()); recognizer.abort(); };
-  }, [api, ready, tokens, preferences.onboarded, preferences.voiceCommands, recognizer, foreground, paused, attempt, cancelQuestions, refreshStreamState, setQuestionListening, update, language, flow]);
+  }, [api, ready, tokens, preferences.onboarded, preferences.voiceCommands, recognizer, foreground, paused, attempt, cancelQuestions, refreshStreamState, setQuestionListening, update, language, flow, audioIdle, userId, serverUrl]);
   const displayStatus = !ready || !tokens || !preferences.onboarded || !preferences.voiceCommands ? 'Voice commands are off.' : !recognizer ? Platform.OS === 'web' ? 'Voice commands are available in the mobile app.' : 'Install a new development build to enable Hey Sora voice commands.' : !foreground ? 'Voice listening pauses while SORA is in the background.' : paused ? 'Voice listening paused for audio.' : messageStatus ? messageStatus : commandsOnlyForStream ? 'Stream paused. Playback and Hey Sora commands are active.' : !preferences.handsFreeQuestions ? 'Playback and Hey Sora commands are active. Say “Hey Sora, start listening” for questions.' : thinking ? 'Thinking about your question…' : status;
-  return <Context.Provider value={{ status: displayStatus, registerQuestions, registerStream, refreshStreamState, setQuestionListening, retry: () => { blocked.current = false; setAttempt(value => value + 1); } }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ status: displayStatus, registerQuestions, registerStream, refreshStreamState, setQuestionListening, registerSearch, offerSearch, retry: () => { blocked.current = false; setAttempt(value => value + 1); } }}>{children}</Context.Provider>;
 }
 export function useVoiceCommands() { return useContext(Context); }
 

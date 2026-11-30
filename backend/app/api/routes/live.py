@@ -2,12 +2,14 @@ import asyncio
 import logging
 from contextlib import suppress
 from uuid import UUID
-from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from app.core.auth import authenticate, check_ownership
+from pydantic import BaseModel, Field
+from app.core.auth import authenticate, check_ownership, current_user
 from app.core.config import settings
 from app.core.errors import BackendError
-from app.schemas import Offer
+from app.db.auth_models import User
+from app.schemas import Language, Offer
 from app.services.events import events
 from app.services.sessions import get_session
 from app.services.streaming.session import accept_offer, accept_viewer_offer, close_viewer, streams
@@ -15,6 +17,40 @@ from app.services.streaming.ice import ice_servers
 
 router = APIRouter()
 ws_router = APIRouter()
+
+
+class GuidedCommand(BaseModel):
+    command: str = Field(min_length=1, max_length=240)
+    language: Language = "en"
+
+
+async def search_session(session_id: UUID, user: User = Depends(current_user)):
+    session = await get_session(session_id)
+    if session.owner_id != user.id or not session.consent:
+        raise HTTPException(404, "Session not found")
+    if session.status != "active":
+        raise HTTPException(409, "Session is closed")
+    return session
+
+
+@router.post("/guided-search")
+async def guided_command(session_id: UUID, body: GuidedCommand, session=Depends(search_session)):
+    from app.services.streaming.guided_search import command
+
+    return command(session_id, session, streams, body.command, body.language)
+
+
+@router.get("/guided-search")
+async def guided_status(session_id: UUID, session=Depends(search_session)):
+    from app.services.streaming.guided_search import maintain
+
+    state = streams.states.get(session_id)
+    if state is not None:
+        maintain(session_id, state, streams)
+        search = state.guided_search
+        if search is not None and search.owner_id == session.owner_id:
+            return {"search": search.wire()}
+    return {"search": None}
 
 
 @router.get("/config")
@@ -245,6 +281,12 @@ async def event_socket(socket: WebSocket, session_id: UUID):
                     principal = await authenticate(socket.scope["auth_token"])
                     await check_ownership(session_id, principal.user)
                     await get_session(session_id)
+                    if "_guided_owner" in message:
+                        message = dict(message)
+                        if message.pop("_guided_owner") != str(principal.user.id):
+                            if message["type"] == "guided_search":
+                                continue
+                            message.pop("guided_search", None)
                     await socket.send_json(message)
                 except asyncio.TimeoutError:
                     principal = await authenticate(socket.scope["auth_token"])

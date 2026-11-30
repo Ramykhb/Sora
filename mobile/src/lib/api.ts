@@ -1,3 +1,5 @@
+import type { GuidedSearch } from './guided-search';
+
 export type Language = 'en' | 'fr' | 'ar';
 export type Scope = 'auto' | 'recent' | 'memory';
 export type User = { id: string; email: string; display_name: string; email_verified: boolean; role: string };
@@ -9,7 +11,7 @@ export type DetectedObject = { label: string; confidence: number; box?: number[]
 export type Observation = { id: string; captured_at: string; expires_at: string; detected_objects: DetectedObject[]; latency_ms: number };
 export type Frame = { id: string; session_id: string; caption: string; ocr_text: string; captured_at: string; enrichment_status?: 'pending' | 'processing' | 'complete' | 'failed' | 'skipped'; enrichment_ms?: number | null; processing_warnings: string[]; detected_objects: DetectedObject[] };
 export type Answer = { id: string; session_id: string; question: string; answer: string; language: Language; uncertain: boolean; evidence_frame_ids: string[]; processing_warnings: string[]; created_at: string };
-export type LiveEvent = { type: string; frame_id?: string; label?: string; id?: string; expires_at?: string; captured_at?: string; detected_objects?: DetectedObject[]; latency_ms?: number; message?: string; watch_delivery?: boolean; obstacle_message?: string | null; code?: string; reason?: string; language?: Language; frame?: Frame; question?: Answer; session?: CaptureSession };
+export type LiveEvent = { type: string; frame_id?: string; label?: string; id?: string; expires_at?: string; captured_at?: string; detected_objects?: DetectedObject[]; latency_ms?: number; message?: string; watch_delivery?: boolean; obstacle_message?: string | null; code?: string; reason?: string; language?: Language; frame?: Frame; question?: Answer; session?: CaptureSession; guided_search?: GuidedSearch };
 // Mirrors backend ContactOut, MessageOut and InboxOut (app/message_schemas.py).
 export type ContactInfo = { id: string; user_id: string; display_name: string; nickname: string; email: string; status: 'pending' | 'accepted'; incoming: boolean; unread: number };
 export type InboxMessage = { id: string; contact_id: string; sender_id: string; sender_name: string; text: string; language: Language; has_audio: boolean; outgoing: boolean; created_at: string; heard_at: string | null; replied_at: string | null };

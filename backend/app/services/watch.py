@@ -346,6 +346,7 @@ class WatchChecks:
         self.connection_id = None
         self.next_cloud = 0.0
         self.motion_frames = {}
+        self.prefer_search = False
 
     def offer(self, session_id, state, manager):
         if self.motion_frames:
@@ -367,12 +368,30 @@ class WatchChecks:
             self.task.cancel()
 
     async def run(self, session_id, state, manager):
+        from app.services.streaming import guided_search
+
         try:
+            candidate = guided_search.cloud_candidate(session_id, state, manager)
+            if candidate and self.prefer_search:
+                await self.run_search(session_id, state, manager, candidate)
+                return
+            reserved = self.next_cloud
             await self.evaluate(session_id, state, manager)
+            if self.next_cloud > reserved:
+                self.prefer_search = True
+            elif candidate := guided_search.cloud_candidate(session_id, state, manager):
+                await self.run_search(session_id, state, manager, candidate)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning("Watch check unavailable: %s", type(exc).__name__)
+
+    async def run_search(self, session_id, state, manager, candidate):
+        from app.services.streaming.guided_search import check_cloud
+
+        self.prefer_search = False
+        self.next_cloud = monotonic() + settings.watch_check_seconds
+        await check_cloud(session_id, state, manager, candidate)
 
     async def evaluate(self, session_id, state, manager):
         from app.services.ai.cloud_view import cloud_image

@@ -4,6 +4,8 @@ Expo SDK 58 client for the World Out Loud FastAPI backend. Auth, camera capture,
 
 Use the live session’s **Sora Watch** switch to enable visual monitoring separately from obstacle alerts. **Preferences → Manage Sora Watch** shows pending checks and timestamped results. For command examples, scheduling behavior and camera limits, see [Sora Watch](../backend/docs/sora-watch.md).
 
+With live assistance running, say **“Help me find my laptop”**, **“What are you looking for?”**, or **“Stop searching.”** The camera and assistant show the active target, its confirmed position in the camera view, and the search deadline. The Assistant also accepts typed commands and commands recorded with its microphone button. See [Guided Search](../backend/docs/guided-search.md) for French and Lebanese Arabic commands and camera limits.
+
 ## Installable apps
 
 The native app publishes continuous camera video using WebRTC on Android and iOS. Install a build containing the native WebRTC module; Expo Go cannot publish this stream.

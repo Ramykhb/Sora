@@ -11,6 +11,9 @@ import { useHandsFreeQuestions, useVoiceCommands, useVoiceStreamControls } from 
 import { useAuth } from '@/providers/auth';
 import { ApiError, type Answer, type CaptureSession, type Frame, type Language, type Scope, type Observation } from '@/lib/api';
 import { connectLive } from '@/lib/live';
+import { guidedSearchAction } from '@/lib/voice-commands';
+import { useGuidedSearch } from '@/hooks/use-guided-search';
+import { GuidedSearchCard } from '@/components/guided-search-card';
 import { AuthScreen } from '@/components/auth-screen';
 import { Action, Field, useUI } from '@/components/controls';
 import { VoiceWaveform } from '@/components/voice-waveform';
@@ -46,6 +49,9 @@ function Assistant() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [connection, setConnection] = useState('');
+  const { search, send: searchCommand, connection: searchConnection, camera: searchCamera, onEvent: searchEvent } = useGuidedSearch(
+    active && focused && foreground && session?.status === 'active' ? session.id : undefined, language,
+  );
   const voice = useVoiceCommands();
   const voicePending = useRef(false);
   const closingStream = useRef(false);
@@ -111,6 +117,7 @@ function Assistant() {
     };
     sync();
     const live = connectLive(api, `${path}/events`, event => {
+      searchEvent(event);
       if (event.type === 'ready') sync();
       if (event.type === 'session_updated' && event.session) {
         setSession(event.session); setAlerts(event.session.alerts_enabled);
@@ -134,15 +141,23 @@ function Assistant() {
         const dynamicAlert = (!event.watch_delivery && event.label === 'remembered_detection') || event.label === 'ocr_stop_sign';
         if (speak && (alerts || event.label === 'ocr_stop_sign') && event.id && urgentMessage) void speech.alert(event.id, urgentMessage, event.language || language, event.expires_at, dynamicAlert);
       }
-    }, setConnection);
+    }, status => { setConnection(status); searchConnection(status); });
     return () => { cancelled = true; live.close(); };
-  }, [api, session, foreground, focused, receiveAnswer, fail, speak, alerts, language, active]);
+  }, [api, session, foreground, focused, receiveAnswer, fail, speak, alerts, language, active, searchEvent, searchConnection]);
   async function run(operation: () => Promise<void>) {
     setBusy(true); setError('');
     try { await operation(); } catch (e) { fail(e); } finally { setBusy(false); }
   }
+  async function commandSearch(text: string) {
+    const action = guidedSearchAction(text);
+    if (scope === 'memory' || !action) return false;
+    const reply = await searchCommand(text);
+    if (reply.message !== reply.search?.message || (action === 'status' && !reply.stillRelevant)) setNotice(reply.message);
+    return true;
+  }
   async function ask() {
     if (!session || !question.trim()) return;
+    if (await commandSearch(question)) { setQuestion(''); return; }
     const answer = await api.request<Answer>(`/sessions/${session.id}/questions`, 'POST', { question, scope, language, location: await questionLocation(question) });
     receiveAnswer(answer, true); setQuestion('');
   }
@@ -215,7 +230,11 @@ function Assistant() {
       {sessions.map(item => <Action key={item.id} title={`${new Date(item.created_at).toLocaleString()} · ${item.status}`} onPress={() => select(item)} />)}
     </View> : <>
       <Text style={ui.copy}>Session · {session.status} · expires {new Date(session.expires_at).toLocaleString()} · {connection}</Text>
-      {session.status === 'active' && <><LiveCamera key={`${session.id}-${foreground}-${focused}-${active}`} sessionId={session.id} active={active && foreground && focused} />{active && foreground && focused && <StreamStatus sessionId={session.id} onUnavailable={fail} />}<Action title={active ? 'Pause assistance' : 'Resume assistance'} onPress={() => setActive(v => !v)} /></>}
+      {session.status === 'active' && <><LiveCamera key={`${session.id}-${foreground}-${focused}-${active}`} sessionId={session.id} active={active && foreground && focused} onConnectionChange={searchCamera} />{active && foreground && focused && <StreamStatus sessionId={session.id} onUnavailable={fail} />}<Action title={active ? 'Pause assistance' : 'Resume assistance'} onPress={() => setActive(v => !v)} /></>}
+      {search && <GuidedSearchCard search={search} onCommand={command => void run(async () => {
+        const reply = await searchCommand(command);
+        if (reply.message !== reply.search?.message) setNotice(reply.message);
+      })} />}
       {active && <View style={ui.card}><Text style={ui.subtitle}>Live objects</Text><Text style={ui.copy}>{observation ? observation.detected_objects.length ? observation.detected_objects.map(object => `${object.label} (${Math.round(object.confidence * 100)}%)`).join(', ') : 'No supported objects detected. This does not mean the route is clear.' : 'Waiting for fresh detections…'}</Text>{observation && <Text style={ui.copy}>Server detection latency: {Math.round(observation.latency_ms)} ms</Text>}</View>}
       {frame && <View style={ui.card}><Text style={ui.subtitle}>Latest saved scene</Text><Text style={ui.copy}>{frame.caption || (['pending', 'processing'].includes(frame.enrichment_status || '') ? 'Frame saved. AI description is being prepared.' : 'Saved observations available below.')}</Text><Text style={ui.copy}>{frame.detected_objects.map(object => object.label).join(', ')}</Text>{!!frame.ocr_text && <Text style={ui.copy}>Text: {frame.ocr_text}</Text>}<Text style={ui.copy}>{new Date(frame.captured_at).toLocaleTimeString()}</Text>{frame.processing_warnings.map(w => <Text key={w} style={ui.error}>{w}</Text>)}</View>}
       <View style={ui.row}>{(['recent', 'memory', 'auto'] as const).map(value => <Action key={value} title={`${scope === value ? '✓ ' : ''}${value === 'recent' ? 'Current view' : value === 'memory' ? 'Memory' : 'Auto'}`} onPress={() => setScope(value)} />)}</View>
@@ -223,7 +242,7 @@ function Assistant() {
       {appPreferences.voiceCommands && <Text accessibilityLiveRegion="polite" style={ui.copy}>{voice.status}</Text>}
       <Field placeholder="Ask about your surroundings or memory" value={question} onChangeText={setQuestion} multiline maxLength={2000} />
       <Action title={busy ? 'Thinking…' : 'Ask Sora'} disabled={busy || !question.trim()} onPress={() => void run(ask)} />
-      {foreground && focused && <VoiceQuestion key={session.id} sessionId={session.id} language={language} scope={scope} disabled={busy} onAnswer={answer => receiveAnswer(answer, true)} onError={setError} />}
+      {foreground && focused && <VoiceQuestion key={session.id} sessionId={session.id} language={language} scope={scope} disabled={busy} onCommand={commandSearch} onAnswer={answer => receiveAnswer(answer, true)} onError={setError} />}
       <Action title="Stop speaking" onPress={() => void speech.stop()} />
       </Card>
       <Label bold size={16}>Conversation</Label>

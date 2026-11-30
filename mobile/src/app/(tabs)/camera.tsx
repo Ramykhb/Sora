@@ -18,6 +18,8 @@ import type { StreamCommand } from '@/lib/voice-commands';
 import type { Answer, CaptureSession, Frame } from '@/lib/api';
 import { speech } from '@/lib/speech';
 import { connectLive } from '@/lib/live';
+import { useGuidedSearch } from '@/hooks/use-guided-search';
+import { GuidedSearchCard } from '@/components/guided-search-card';
 import { questionLocation } from '@/lib/question-location';
 import { speechLanguage, voiceText } from '@/lib/voice-language';
 import { AuthScreen } from '@/components/auth-screen';
@@ -49,6 +51,10 @@ function Capture() {
   const [focused, setFocused] = useState(true); const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [streamPaused, setStreamPaused] = useState(false);
   const [obstacleUnavailable, setObstacleUnavailable] = useState(false);
+  const { search, send: searchCommand, connection: searchConnection, camera: searchCamera, onEvent: searchEvent } = useGuidedSearch(
+    mode === 'live' && session?.status === 'active' && focused && foreground && !streamPaused ? session.id : undefined, language,
+  );
+  const cameraConnection = useCallback((ready: boolean) => { setConnected(ready); searchCamera(ready); }, [searchCamera]);
   useEffect(() => {
     if (!session || session.status !== 'active' || mode !== 'live' || !focused || !foreground) return;
     let cancelled = false;
@@ -64,6 +70,7 @@ function Capture() {
       if (cancelled) return;
       if (event.type === 'session_updated' && event.session) receiveSession(event.session);
       if (cancelled) return;
+      searchEvent(event);
       if (event.type === 'obstacle_error') setObstacleUnavailable(true);
       if (event.type === 'obstacle_status') setObstacleUnavailable(false);
       if (event.type === 'ready') void api.request<CaptureSession>(`/sessions/${session.id}`).then(updated => { if (updated.status !== 'active') receiveSession(updated); }).catch(() => {});
@@ -74,9 +81,9 @@ function Capture() {
         const dynamicAlert = (!event.watch_delivery && event.label === 'remembered_detection') || event.label === 'ocr_stop_sign';
         void speech.alert(event.id, urgentMessage, event.language || session.language, event.expires_at, dynamicAlert).catch(() => {});
       }
-    }, () => {});
+    }, searchConnection);
     return () => { cancelled = true; live.close(); setObstacleAlert(null); };
-  }, [api, session, mode, focused, foreground, streamPaused]);
+  }, [api, session, mode, focused, foreground, streamPaused, searchEvent, searchConnection]);
   useEffect(() => {
     if (!obstacleAlert) return;
     const timer = setTimeout(() => setObstacleAlert(null), Math.max(0, Date.parse(obstacleAlert.expiresAt) - Date.now()));
@@ -225,7 +232,7 @@ function Capture() {
     await upload(asset.uri, asset.mimeType || 'image/jpeg', asset.fileName || 'gallery.jpg', created.id);
   })} style={{ alignItems: 'center', justifyContent: 'center' }}><Label bold>Choose from gallery</Label></Tap></View></Page>;
   return <View style={{ flex: 1, backgroundColor: colors.background }}>{focused && <><StatusBar style="light" /><NavigationBar style={dark ? 'light' : 'dark'} /></>}
-    {focused && foreground && (mode === 'live' ? <LiveCamera sessionId={session.id} active={session.status === 'active' && !streamPaused} fullscreen facing={facing} onConnectionChange={setConnected} /> : <CameraView ref={camera} style={StyleSheet.absoluteFill} facing={facing} />)}
+    {focused && foreground && (mode === 'live' ? <LiveCamera sessionId={session.id} active={session.status === 'active' && !streamPaused} fullscreen facing={facing} onConnectionChange={cameraConnection} /> : <CameraView ref={camera} style={StyleSheet.absoluteFill} facing={facing} />)}
     <SafeAreaView style={{ flex: 1, justifyContent: 'space-between' }} pointerEvents="box-none">
       <View style={{ flexDirection: 'row', paddingHorizontal: 18, paddingTop: 12, gap: 12, alignItems: 'center' }}><Tap label="Back to home" onPress={() => router.canGoBack() ? router.back() : router.replace('/')} style={roundStyle}><Icon name="chevron-back" color={controlColor} /></Tap><View style={{ flex: 1, alignItems: 'center' }}><View style={{ backgroundColor: colors.cameraControl, borderColor: colors.heroEdge, borderWidth: 1, borderRadius: 30, padding: 12, flexDirection: 'row', gap: 8, alignItems: 'center' }}><View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: mode !== 'live' || connected ? colors.success : colors.primary }} /><Label bold size={12} style={{ color: controlColor }}>{mode === 'live' ? streamPaused ? 'Stream paused' : connected ? 'Live Assistance' : 'Connecting...' : mode === 'text' ? 'Read Text' : 'Describe Scene'}</Label></View></View><Tap label={preferences.speak ? 'Mute descriptions' : 'Unmute descriptions'} onPress={() => { update({ speak: !preferences.speak }); void speech.stop(); }} style={roundStyle}><Icon name={preferences.speak ? 'volume-high-outline' : 'volume-mute-outline'} color={controlColor} size={23} /></Tap></View>
       <View pointerEvents="none" style={{ height: mode === 'live' ? '30%' : '40%', flexShrink: 1, marginHorizontal: 40 }}>{[0, 1, 2, 3].map(index => <View key={index} style={{ position: 'absolute', width: 42, height: 42, borderColor: colors.cameraFrame, ...(index < 2 ? { top: 0, borderTopWidth: 4 } : { bottom: 0, borderBottomWidth: 4 }), ...(index % 2 === 0 ? { left: 0, borderLeftWidth: 4 } : { right: 0, borderRightWidth: 4 }), borderTopLeftRadius: index === 0 ? 16 : 0, borderTopRightRadius: index === 1 ? 16 : 0, borderBottomLeftRadius: index === 2 ? 16 : 0, borderBottomRightRadius: index === 3 ? 16 : 0 }} />)}</View>
@@ -248,6 +255,9 @@ function Capture() {
           </View>
         </View>}
         {!!obstacleAlert && <Label accessibilityRole="alert" style={{ color: controlColor }} size={14}>{obstacleAlert.message}</Label>}
+        {search && <GuidedSearchCard search={search} onCommand={command => void searchCommand(command)
+          .then(reply => { if (reply.message !== reply.search?.message) setError(reply.message); })
+          .catch(e => setError(e instanceof Error ? e.message : voiceText('notAvailable', language)))} />}
         {session.alerts_enabled && obstacleUnavailable && <Label accessibilityRole="alert" style={{ color: colors.danger }} size={14}>Advanced obstacle detection unavailable. Using limited local object warnings.</Label>}
         {!!error && <Label accessibilityRole="alert" style={{ color: colors.danger, backgroundColor: colors.surface, padding: 12, borderRadius: 12 }}>{error}</Label>}
         {preferences.voiceCommands && <Label style={{ color: controlColor, textAlign: 'center' }} size={12}>{voice.status}</Label>}
@@ -259,7 +269,7 @@ function Capture() {
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <Tap label="Choose image from gallery" disabled={busy} onPress={() => void run(async () => { const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 }); if (!picked.canceled) await upload(picked.assets[0].uri, picked.assets[0].mimeType || 'image/jpeg', picked.assets[0].fileName || 'gallery.jpg'); })} style={roundStyle}><Icon name="image-outline" color={dark ? controlColor : colors.primary} size={29} /></Tap>
           <Tap label={mode === 'live' ? 'Capture and describe current scene' : 'Capture image'} disabled={busy || streamPaused} onPress={() => void run(capture)} style={{ width: 86, height: 86, borderRadius: 43, borderWidth: 5, borderColor: colors.cameraFrame, padding: 4, boxShadow: colors.primaryShadow }}><LinearGradient colors={colors.buttonGradient} style={{ flex: 1, borderRadius: 40 }} /></Tap>
-          <Tap label="Switch camera" disabled={busy} onPress={() => setFacing(value => value === 'back' ? 'front' : 'back')} style={roundStyle}><Icon name="camera-reverse-outline" color={controlColor} size={30} /></Tap>
+          <Tap label="Switch camera" disabled={busy} onPress={() => { searchCamera(false); setFacing(value => value === 'back' ? 'front' : 'back'); }} style={roundStyle}><Icon name="camera-reverse-outline" color={controlColor} size={30} /></Tap>
         </View>
         </View>
       </View>

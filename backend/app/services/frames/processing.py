@@ -62,7 +62,7 @@ def measure_quality(gray: np.ndarray) -> ImageQuality:
     )
 
 
-def prepare_image(content: bytes) -> PreparedImage:
+def prepare_image(content: bytes, *, max_side: int | None = None) -> PreparedImage:
     if not content or len(content) > settings.max_upload_mb * 1024 * 1024:
         raise BackendError("Image is empty or exceeds upload limit", 413, "upload_limit")
     try:
@@ -72,7 +72,8 @@ def prepare_image(content: bytes) -> PreparedImage:
             if source.width * source.height > settings.max_image_pixels:
                 raise BackendError("Image exceeds pixel limit", 413, "pixel_limit")
             source = ImageOps.exif_transpose(source).convert("RGB")
-            source.thumbnail((settings.max_image_side, settings.max_image_side))
+            side = settings.max_image_side if max_side is None else min(settings.max_image_side, max_side)
+            source.thumbnail((side, side))
             image = cv2.cvtColor(np.asarray(source), cv2.COLOR_RGB2BGR)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise BackendError(

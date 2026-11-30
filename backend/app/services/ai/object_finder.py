@@ -47,7 +47,13 @@ def query(question):
     aliases = {normalized(name): label for label, languages in LABELS.items() for name in languages.values()}
     aliases.update({normalized(label): label for label in LABELS})
     aliases.update({"phone": "cell phone", "mobile phone": "cell phone", "rucksack": "backpack", "knapsack": "backpack", "purse": "handbag", "sofa": "couch", "table": "dining table", "حقيبة ظهري": "backpack"})
+    aliases.update({
+        "ordi": "laptop", "ordinateur portable": "laptop", "لابتوب": "laptop", "لاب توب": "laptop",
+        "تلفون": "cell phone", "موبايل": "cell phone", "قنينة": "bottle", "شنطة ظهر": "backpack",
+    })
     label = aliases.get(simple) or (aliases.get(simple[:-1]) if simple.endswith("s") else None)
+    if not label and simple.startswith("ال"):
+        label = aliases.get(simple.removeprefix("ال"))
     # Exact label aliases only: a red backpack, keys, or a specific person's
     # belongings require visual interpretation rather than a class-only guess.
     return ObjectQuery(target, label)

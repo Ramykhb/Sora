@@ -31,13 +31,17 @@ export const speech = new SpeechController({
       // Reuse the recognizer's active session. Changing its route at utterance
       // start, or speaking before a restart is ready, can soften the first words.
       let audioReady: Promise<void> | undefined;
-      const prepareAudio = () => audioReady ??= (async () => {
+      const audioSession = () => audioReady ??= (async () => {
         const recognitionReady = await voiceAudioGate.waitForRecognitionReady();
         if (generation !== audioGeneration) return;
         if (!recognitionReady) {
           await setAudioModeAsync({ allowsRecording: voiceAudioGate.recognitionExpected, playsInSilentMode: true });
         }
       })();
+      const prepareAudio = async () => {
+        await audioSession();
+        if (options.stillRelevant?.() === false) throw new Error('Speech evidence expired');
+      };
       const language = options.language.toLowerCase().split('-')[0];
       const findArabicVoice = async () => {
         const voices = await Speech.getAvailableVoicesAsync().catch(() => []);
@@ -91,11 +95,15 @@ export const speech = new SpeechController({
       }
       await prepareAudio();
       if (generation !== audioGeneration) { done(); return; }
+      const { stillRelevant: _stillRelevant, ...deviceOptions } = options;
       Speech.speak(speechText(text, options.language), {
-        ...options, volume: 1, useApplicationAudioSession: true,
+        ...deviceOptions, volume: 1, useApplicationAudioSession: true,
         ...(deviceVoice ? { voice: deviceVoice.identifier, language: deviceVoice.language } : {}),
         onDone: () => done(options.onDone), onStopped: () => done(options.onStopped), onError: error => done(() => options.onError?.(error)),
       });
-    } catch (error) { done(); throw error; }
+    } catch (error) {
+      if (options.stillRelevant?.() === false) { done(options.onStopped); return; }
+      done(); throw error;
+    }
   },
 });
