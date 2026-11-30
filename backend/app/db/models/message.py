@@ -14,8 +14,13 @@ class Contact(Base):
     __tablename__ = "contacts"
     __table_args__ = (UniqueConstraint("pair_key", name="uq_contact_pair"),)
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    requester_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    recipient_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # Indexed: every inbox and contact list looks a user up on either side.
+    requester_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
     # Both user IDs, sorted: one row per pair whichever side asked first.
     pair_key: Mapped[str] = mapped_column(String(73))
     status: Mapped[str] = mapped_column(String(10), default="pending")  # pending | accepted

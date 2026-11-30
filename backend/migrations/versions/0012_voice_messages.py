@@ -26,6 +26,8 @@ def upgrade():
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("pair_key", name="uq_contact_pair"),
     )
+    for column in ("requester_id", "recipient_id"):
+        op.create_index(f"ix_contacts_{column}", "contacts", [column])
     op.create_table(
         "messages",
         sa.Column("id", sa.Uuid(), nullable=False),

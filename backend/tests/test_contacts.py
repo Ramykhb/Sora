@@ -193,6 +193,14 @@ def test_contacts_require_sign_in(client):
     assert api.get(BASE, headers={"Authorization": ""}).status_code == 401
 
 
+def test_contact_lookups_by_either_side_are_indexed():
+    table = Base.metadata.tables["contacts"]
+    assert {index.name for index in table.indexes} == {
+        "ix_contacts_requester_id",
+        "ix_contacts_recipient_id",
+    }
+
+
 def test_migration_matches_models_and_downgrades(tmp_path):
     from alembic.migration import MigrationContext
     from alembic.operations import Operations

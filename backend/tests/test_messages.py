@@ -382,6 +382,16 @@ def test_retention_setting_bounds():
         ("I'm here", "fr", "en"),
         ("ok", "ar", "ar"),
         ("", "fr", "fr"),
+        # One French-looking word or accented name does not outweigh clear English.
+        ("Meet me at the café at five", "en", "en"),
+        ("See you Mon at 6", "en", "en"),
+        ("Are you coming with Zoé tonight?", "en", "en"),
+        ("Any comment on the plan?", "en", "en"),
+        ("Le Mall at 5?", "en", "en"),
+        ("Comment", "en", "en"),
+        # Equal evidence keeps the fallback.
+        ("Le Mall at 5?", "fr", "fr"),
+        ("Je suis à la maison, see you", "en", "fr"),
     ],
 )
 def test_detect_language(text, fallback, expected):
