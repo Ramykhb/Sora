@@ -123,6 +123,8 @@ the background and while recording a voice question, then resumes. During SORA
 answer playback it remains active so speaking can interrupt the answer. The phone’s speech service may use the network. The listener
 does not save audio recordings; recognized questions are submitted as text to the
 session question endpoint and retained with the session conversation.
+[Voice messages](#voice-messages) are recorded separately, and those recordings
+are retained and shared with the contact.
 
 The `expo-speech-recognition` native module requires a **new development build**;
 a Metro reload or OTA update cannot add it to an older binary. Generate native
@@ -234,6 +236,18 @@ While signed in, open **Settings → Saved destinations**. Add multiple places u
 Say `route home`, `navigate university`, or `route to favorite restaurant`. The phone supplies fresh, high-accuracy origin GPS; the backend resolves the nickname to the saved destination and requests Google walking directions directly, without a Places search. Nickname lookup ignores case, repeated spacing, and punctuation; `route to my home` can address an entry named `home`. Use `route to saved NICKNAME` to explicitly require a saved entry. Missing shorthand nicknames ask you to add them in Settings. Named/proximity searches with an explicit `to`, such as `route to the nearest McDonald's`, still use Places when no saved nickname matches.
 
 Saved destinations belong to your signed-in account and persist across app/backend restarts and capture sessions. They remain until you delete them or the account; previous route answers retain their usual conversation lifetime. The Settings form is keyed by account/server and guards against account changes while GPS or requests are pending. Location permission is needed only when using current GPS or requesting a route, not for entering destination coordinates manually. Apply backend migration `0007_saved_destinations` and reload mobile JavaScript; no native rebuild is required.
+
+## Voice messages
+
+Approved contacts type on the dashboard **Messages** page. The phone announces and reads their messages and sends spoken replies, with the camera on or off. Phrases in all three languages and the full dialogue are in the [project README](../README.md#voice-messages). In English: “read my messages”, “which messages haven't I replied to”, “send a message to Sam”, or just “Sam”; answer “yes” or “no”, and say “cancel” to drop a reply.
+
+**Settings → Message contacts** approves or declines requests, sets a nickname, and removes a contact (after a confirmation; it deletes the conversation and recordings for both people). Requests are sent from the dashboard. A nickname in the script you speak lets Sora match a contact whose account name uses another script.
+
+Voice replies and voice-started messages are recorded to a temporary file, transcribed by the backend, and sent as audio plus transcript. The contact receives the recording; the server keeps it for 30 days by default. The app deletes its temporary file after sending succeeds or when the dialogue is left. If transcription fails, the recording is sent without a transcript. Message text read aloud is never sent to a cloud voice.
+
+Messages need **Hands-free voice**, a build with speech recognition (the web client only manages contacts), and Sora unmuted with **Read answers aloud** on. The app checks the inbox about every four seconds only while it is open, so nothing is announced while it is closed or in the background. Arabic written in Latin letters reads poorly. Apply backend migration `0012_voice_messages` and reload mobile JavaScript.
+
+The dialogue is in `src/lib/message-flow.ts`, phrases in `message-intent.ts`, spoken lines in `message-text.ts`, the recorder and server calls in `message-driver.ts`, and end-of-reply detection in `reply-endpoint.ts`. Microphone handover, silence detection, echo, and interruptions still need the [physical-phone checklist](../docs/demo.md#voice-messages-on-a-physical-phone).
 
 ## Find an object
 

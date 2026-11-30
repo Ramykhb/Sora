@@ -19,6 +19,49 @@ Use consented testers and representative scenes in at least two languages. Human
 
 VoiceOver checks: locate/start/pause capture, change language, enable/disable alerts, record/send a question, hear/stop speech, navigate history and delete data without relying on visual feedback. Confirm font scaling, touch targets, error announcements and focus behavior on the actual device. Native camera, microphone, permissions and audible latency cannot be certified by a JavaScript export alone.
 
+## Voice messages on a physical phone
+
+Setup: apply migration `0012_voice_messages`, install a build with speech recognition, prepare the speech models, and use two accounts. The contact (called Sam here) signs in to the dashboard on `localhost` or HTTPS and sends a request to the phone user's email; approve it on the phone. Turn on **Hands-free voice** and **Read answers aloud**, and unmute. Run on both Android and iPhone, with the loudspeaker and with headphones.
+
+Status on November 30, 2026: the automated suites and a scripted two-account HTTP exchange on temporary SQLite storage passed (see [testing](../README.md#testing-and-validation)). The PostgreSQL migration, the Docker stack, the dashboard in a browser against a live backend, and **every item below** are unverified.
+
+### Basic flow
+
+- [ ] Request: Sora reads the name, email, and recording notice; “yes” accepts. A request from another account can be declined with “no”.
+- [ ] One message, then three: announced, read oldest first, one reply question. The contact's dashboard moves from Sent to Heard to Replied, and the reply plays there with its transcript.
+- [ ] “Send a message to Sam”, “Sam” (asks first), two contacts with the same first name, an unknown name, and a nickname in another script.
+- [ ] “Do I have any messages?” and “Which messages haven't I replied to?”, including when there are none.
+- [ ] Repeat the flow with the camera off.
+
+### Microphone and sound
+
+- [ ] Microphone handover: the countdown is complete, the vibration follows “one”, the first spoken word is recorded, listening resumes afterwards, and the next spoken answer is not softened or silent.
+- [ ] The recording is loud and clear on the dashboard, and the upload is accepted from both Android and iPhone.
+- [ ] Silence detection indoors: recording ends about 2.5 seconds after speech; saying nothing offers one retry and sends nothing.
+- [ ] Silence detection in street noise: a reply is not cut off mid-sentence; note when it ends only at 55 seconds, and what is sent after saying nothing.
+- [ ] Sora's own voice is not counted as an answer: use messages containing “yes”, “no”, “cancel”, and “stop speaking”, at high volume. Reading is not cut off, nothing is recorded or sent without the user, and no message text reaches the assistant as a question.
+- [ ] The countdown is not stopped by its own echo.
+- [ ] An announcement never talks over an answer, a route step, or the user.
+
+### Interruptions
+
+- [ ] A safety warning during a question, during reading, and during recording: the warning plays in full (also with the iPhone silent switch on); Sora asks again, offers the message again, or asks to record again, and the cut-off recording is not sent.
+- [ ] Camera streaming during a reply: video keeps running, the reply records and sends, and obstacle alerts still speak.
+- [ ] Background the app mid-countdown and mid-recording: nothing is sent, and listening resumes on return.
+- [ ] A phone call or voice assistant mid-recording.
+- [ ] SOS and “Hey Sora, mute” during a countdown and during a send.
+- [ ] Airplane mode while sending: Sora says the message was not sent; retrying delivers exactly one copy.
+- [ ] Sign out mid-dialogue; the next account hears nothing from the previous one.
+
+### Languages and accessibility
+
+- [ ] English: the basic flow with “yes”, “no”, and “cancel”.
+- [ ] French: “Lis mes messages”, “Envoie un message à Sam”, “oui”, “non”, “annuler”.
+- [ ] Arabic: “اقرأ رسائلي”, “أرسل رسالة إلى سامي” (with that nickname), Lebanese “ايه” and “مش هلق”, “إلغاء”; repeat on a phone without an Arabic device voice.
+- [ ] Messages in each language are read with a matching voice; a native speaker reviews the French and Arabic wording.
+- [ ] VoiceOver/TalkBack: approve, decline, name, and remove a contact in Settings; screen-reader speech is not taken as an answer.
+- [ ] Note the delay before announcements (especially across Android recognizer restarts) and the battery and data cost of the four-second check.
+
 ## Presentation outline
 
 1. User problem, scoped observations and consent.

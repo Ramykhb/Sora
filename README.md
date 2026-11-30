@@ -38,6 +38,7 @@ Developed for **Multimedia Database and Image Processing — Fall 2026/2027**.
 | Saved destinations | Multiple account-owned nicknames and coordinates managed in mobile Settings; “route home” routes directly to the saved point. |
 | Destination memory | “Route to there,” “take me there,” and similar follow-ups reuse the exact place from the session's previous place answer, using current GPS. |
 | Hands-free interaction | Foreground voice questions, explicit app commands, interruptible spoken answers, mute controls, and a microphone waveform. |
+| Voice messages | Approved contacts type on the dashboard; the phone announces and reads each message and sends a spoken reply or a new message as a recording with its transcript. Hands-free in English, French, and Arabic, with the camera on or off. |
 | SOS location sharing | An explicit voice or button action submits current GPS and a map link by email to the account's configured SOS contact through Brevo. |
 | Shared dashboard | Live video, retained scenes, image details, search, conversations, speech tools, alerts, feedback, and account settings. |
 | Accessible interface | Labeled controls, screen-reader states, light/dark appearance, spoken responses, and a scrollable live message panel for long answers. |
@@ -102,6 +103,35 @@ Ordinary questions, including route requests, do **not** need the wake phrase. E
 
 Repeat and stop-speaking commands also accept the “Hey Sora” prefix and remain available while ordinary questions or the stream are paused. Playback respects mute; say “Hey Sora, unmute” first if needed. Replay history is held in the current app process and cleared on sign-out, account/server changes, or provider teardown. App confirmations and obstacle alerts do not replace the remembered answer. Repeating a route replays its existing instructions; it does not refresh the route or the camera scene.
 
+### Voice messages
+
+Voice messages connect the phone user with people they approve. Each person has an ordinary Sora account.
+
+1. The contact registers on the dashboard, opens **Messages**, and sends a request to the user's account email. The dashboard answers the same way whether or not the email has an account.
+2. The user approves or declines: by voice (Sora reads the requester's name **and email** and says they will receive recordings of voice replies), in phone **Settings → Message contacts**, or on the dashboard. A contact grants messaging only, never access to camera sessions, images, questions, or alerts.
+3. The contact types a message. With the app open, Sora says who it is from and asks whether to read it. After reading, it asks whether to reply.
+4. After “yes”, Sora counts down 3, 2, 1, vibrates (if vibration is on), records, and vibrates again when recording ends. Recording ends after about 2.5 seconds of silence following speech, or at 55 seconds. The reply is sent without a read-back, and Sora confirms it.
+
+The wake phrase is optional for the phrases below, except for answers: while Sora is asking, say “yes” or “no” on its own, without “Hey Sora”. Replace “Sam” with the contact's name.
+
+| Purpose | English | French | Arabic |
+| --- | --- | --- | --- |
+| New messages | “Do I have any messages?” / “Read my messages” | “Est-ce que j'ai des messages ?” / “Lis mes messages” | “هل عندي رسائل؟” / “اقرأ رسائلي” |
+| Heard but unanswered | “Which messages haven't I replied to?” / “Did I not reply to any messages?” | “À quels messages je n'ai pas répondu ?” | “أي رسائل لم أرد عليها؟” / “شو الرسايل اللي ما رديت عليها؟” |
+| Start a message | “Send a message to Sam” / “Message Sam” / “Text Sam” / “Chat with Sam” | “Envoie un message à Sam” / “Écris à Sam” / “Discute avec Sam” | “أرسل رسالة إلى سامي” / “ابعت رسالة لسامي” / “راسل سامي” / “احكي مع سامي” |
+| Name only (Sora asks first) | “Sam” | “Sam” | “سامي” |
+| Answer a question | “yes” / “no” | “oui” / “non” | “نعم” / “ايه” / “لا” / “مش هلق” |
+| Cancel a reply or new message | “cancel” | “annuler” | “إلغاء” |
+| Repeat the message or question | “Repeat that” | “Répète la réponse” | “أعد الإجابة” |
+| End the message dialogue | “Stop speaking” | “Arrête de parler” | “توقف عن الكلام” |
+
+- **Names.** A spoken name matches the nickname, full display name, or first name, ignoring case and accents. When several contacts match, Sora asks about them one at a time, with their email. The recognizer writes names in the phone's language, so an Arabic phone will not match a name stored in Latin letters: give the contact a **nickname** in the script you speak, in phone Settings or on the dashboard. Nicknames are private to you and are also used in announcements. “Send a message to …” with an unknown name answers that there is no such contact. The looser “Message”, “Text”, and “Chat with” forms (also “Discute avec”, “راسل”, and “احكي مع”) are treated as ordinary speech unless a contact matches.
+- **Cancelling.** Say “cancel” during the countdown, or make it the whole recorded reply. If nothing is heard within about 8 seconds in a quiet room, nothing is sent and Sora offers one retry. In steady noise it may be unable to detect silence and then records up to 55 seconds.
+- **When Sora speaks up.** Only while the app is open and signed in, voice commands and **Read answers aloud** are on, and Sora is not muted; it waits for current speech, questions, and the user to finish. A paused stream or **Hands-free questions** being off does not block messages. The phone checks about every four seconds. **Nothing is announced while the app is closed or in the background**; there are no push notifications. After “Stop speaking”, new announcements wait at least 30 seconds.
+- **Heard and replied.** The phone marks a message heard only after it finishes reading it; the dashboard does so when its conversation is open and visible. Writing to a contact marks everything heard from them as replied. An unanswered question is repeated once after 8 seconds and then dropped. A declined or ignored message is not announced again until the app restarts, you sign in again, or the same contact sends something new; ask “read my messages” at any time.
+- **Interruptions.** Safety warnings play first; Sora then asks the interrupted question again, offers an unfinished message again, or asks whether to record again. Backgrounding the app or signing out discards a recording in progress without sending it, although a send already on its way may complete. A failed send is reported, with an offer to retry when retrying can help.
+- **Mute.** Unmute before using message commands. While muted nothing is announced and Sora's questions are silent, yet “send a message to …” with a known contact still counts down silently and then records, with the vibration (if enabled) as the only cue.
+
 ## Architecture and technology
 
 ```mermaid
@@ -110,7 +140,7 @@ flowchart LR
     API -->|"WebRTC video / WebSocket events"| Dashboard["React web dashboard"]
     Dashboard -->|"Questions / account actions"| API
     API --> DB["PostgreSQL + pgvector"]
-    API --> Storage["RustFS image storage"]
+    API --> Storage["RustFS image and message-recording storage"]
     API --> Local["Local OCR, detection, speech, and Ollama models"]
     API --> Cloud["Optional Gemini, Places, Routes, Groq, and Brevo"]
 ```
@@ -172,7 +202,7 @@ The helper generates local credentials, preserves existing secrets, sets the TUR
 
 The public health endpoint confirms that the API is running. The administrator-only `/ready` endpoint checks dependencies. Use the generated S3 credentials for RustFS. Run exactly **one API worker**: live connections, queues, and event subscriptions are process-local.
 
-For native Python development, local-file image storage, or host-accelerated Ollama, follow the [backend setup guide](backend/README.md).
+For native Python development, local-file storage, or host-accelerated Ollama, follow the [backend setup guide](backend/README.md). Local-file storage holds both images and message recordings. On Windows, earlier versions listed local objects with backslash keys, so orphan cleanup could delete images that were still referenced; this is fixed, but already deleted files are not restored.
 
 ### 2. Start the dashboard
 
@@ -226,6 +256,7 @@ Place searches use a **5 km radius** by default. “Nearest” selects the match
 | Setting | Default / purpose |
 | --- | --- |
 | `FRAME_RETENTION_HOURS` | `24`; controls retained session/frame/question lifetime. |
+| `MESSAGE_RETENTION_DAYS` | `30` (1-365); lifetime of messages and their recordings, fixed when each message is sent. |
 | `SAMPLE_INTERVAL_SECONDS` | `1`; visual-memory sampling interval, independent of video playback. |
 | `DETECTION_MAX_AGE_SECONDS` | `2`; local observation freshness and maximum walking-image age before cloud analysis. |
 | `GEMINI_WALKING_MAX_AGE_SECONDS` | `6`; maximum total snapshot age after cloud analysis and at final answer validation. |
@@ -264,6 +295,8 @@ Migration `0006_place_context` adds destination memory. Answers created before t
 
 Migration `0007_saved_destinations` adds account-owned saved coordinates. Apply migrations and reload mobile JavaScript to use Saved destinations in Settings and short nickname route commands; no new native module is required.
 
+Migration `0012_voice_messages` adds contacts and messages. Apply migrations, restart the API and dashboard, and reload mobile JavaScript. Voice messages use native modules the app already depends on, including speech recognition; standalone apps with embedded bundles need a new build.
+
 ### Logs and shutdown
 
 ```sh
@@ -281,7 +314,9 @@ For remote access, configure reachable ICE/TURN addresses and HTTPS/WSS. Phone `
 - **Authentication:** passwords use Argon2id hashing; access tokens are short-lived and refresh tokens rotate. Native mobile refresh tokens use SecureStore; dashboard refresh tokens use tab-scoped session storage. Access tokens remain in memory.
 - **Image privacy:** detected faces are blurred in both retained image variants before storage and analysis. Saved images are normalized and stripped of EXIF metadata. Face detection can miss faces; there is no identity recognition.
 - **Retention and deletion:** expired records are hidden from reads. Background cleanup removes metadata and uses a durable deletion outbox for image objects. Users can delete retained data sooner.
-- **Transient media:** continuous camera video and uploaded microphone recordings are not retained by the backend. Selected privacy-processed images, session question text, answers, and associated metadata are retained.
+- **Transient media:** continuous camera video and the recordings uploaded for spoken questions and standalone transcription are not retained by the backend. Selected privacy-processed images, session question text, answers, and associated metadata are retained. Voice-message recordings are retained, as described next.
+- **Voice messages and recordings:** a spoken reply or voice-started message is stored on the Sora server as a **voice recording** with its transcript and **shared with that contact**, who can play it. The server transcribes it with its local Whisper model. Messages and recordings are **kept for 30 days** by default (`MESSAGE_RETENTION_DAYS`), independently of camera retention. Either side removing the contact deletes the conversation and recordings for both; deleting an account deletes the messages it sent and received. Through the API only the two members can reach them; administrators have no access. They are not end-to-end encrypted, so whoever operates the server and its storage can access them.
+- **Reading messages aloud:** message text read aloud is **never sent to a cloud voice**. The phone asks the Sora server to use only its local voices, or uses the phone's own voice; spoken lines containing contact names or emails are handled the same way. The message flow runs on the phone and does not submit message text to a cloud language model; it filters Sora's own playback out of what the microphone hears, which still needs device verification. The phone's speech recognition and voice engines belong to the operating system and may use its network service; up to 20 contact names are given to the recognizer as hints.
 - **Cloud data:** enabling Gemini sends a face-redacted snapshot and question to Google. Places/Routes receive the relevant location/query or origin/destination; optional Groq receives the place question for interpretation. SOS sharing sends the requested location email through Brevo. Device speech recognition may also use its platform's network service.
 - **Destination memory:** stored place metadata belongs to the session's retained answers, follows their expiry/deletion, and is excluded from the public answer response. Follow-ups request new GPS rather than reusing the earlier origin.
 - **Saved destinations:** nicknames and coordinates persist with the account until explicitly deleted or the account is removed. They are private to that account, including in the CRUD API for administrator accounts. Requesting a saved route sends the current origin and saved destination to Google Routes. Deleting a saved entry does not erase previously retained route answers; those follow conversation retention/deletion.
@@ -319,6 +354,8 @@ npm run build
 
 The latest targeted validation on **November 11, 2026** passed **277 backend tests**, covering object finding, walking/Gemini behavior, Places/Routes, saved destinations, destination memory, evidence freshness, configuration, authentication, and SOS, plus all **115 mobile tests** and mobile type/lint checks. Backend Ruff checks passed for the changed Python files. These are automated software checks; they do not establish real-world obstacle recall, route accessibility, speech accuracy, or physical-device usability.
 
+For voice messages, on **November 30, 2026** on Windows: **738 backend tests passed**, 5 were skipped, and 4 tests in `tests/test_paddle_ocr.py` failed, as they did before this feature; Ruff passed; **37 dashboard tests** and the production build passed; **354 mobile tests**, type checking, and lint passed. A scripted two-account exchange over HTTP against the running backend, using temporary SQLite and local-file storage, passed from registration and approval to reply download and contact removal. **Not verified:** migration `0012_voice_messages` on a live PostgreSQL server, the Docker Compose stack and RustFS, the dashboard in a browser against a running backend, transcription and speech with real models, and anything on a physical phone (see the [checklist](docs/demo.md#voice-messages-on-a-physical-phone)).
+
 Real-service checks are available after model preparation:
 
 ```sh
@@ -335,6 +372,10 @@ The acceptance tool creates its own temporary account and generated signs, exerc
 - Walking routes may omit sidewalks or pedestrian paths. The app provides a spoken overview, not progress tracking, automatic turn announcements, accessible-route certification, or live rerouting.
 - Destination memory resolves the most recent place within a session. It is not unrestricted conversational memory and cannot infer which of several unselected places the user means.
 - Local vision/language inference can be slow on CPU. Video, live detection, and sampled/deferred visual memory use separate bounded paths, but end-to-end latency still depends on hardware and networking.
+- Voice messages are not announced while the app is closed or in the background. There are no push notifications, group chats, attachments, dashboard voice recording, message editing, phone chat screen, or one-sentence dictation (“message Sam that I'm late”).
+- A typed message's reading voice is guessed from its text. Arabic written in Latin letters reads poorly, and mixed-language messages may use the wrong voice.
+- Sending from the dashboard needs `localhost` or HTTPS; on a plain-HTTP network address the browser cannot create the message ID. The dashboard shows the newest 100 messages of a conversation.
+- Message phrases are a fixed list, and their French and Arabic wording has not been reviewed by native speakers. Silence detection and echo handling have not been tuned on a device.
 - Native permissions, background behavior, screen-reader interaction, microphone sharing, and actual camera-to-speech latency require representative iOS/Android device tests. Background and lock-screen listening are not implemented.
 
 ## Repository and documentation
