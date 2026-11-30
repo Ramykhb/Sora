@@ -101,7 +101,7 @@ test('listening stays paused until every audio user releases it', () => {
 const providerSource = ts.transpileModule(fs.readFileSync(require.resolve('../src/providers/voice-commands.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
 function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en' } = {}) {
   const effects = [], cleanups = [], listeners = new Map(), navigation = [], starts = [], spoken = [], spokenLanguages = [], statuses = [], timers = new Map();
-  const speaking = [], appListeners = [], events = [];
+  const speaking = [], appListeners = [], events = [], announcements = [];
   const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, language };
   const preferenceUpdates = [];
   const sosCalls = [];
@@ -119,6 +119,9 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
   const messageDriver = {
     language: () => language,
     canSpeak: () => flowOptions.canSpeak(),
+    muted: () => flowOptions.muted(),
+    notify: text => flowOptions.notify(text),
+    progress: text => flowOptions.progress(text),
     say(text, lang, options) { messages.sayOptions.push(options); return speech.say(text, lang, options); },
     wait: ms => new Promise(resolve => messages.waits.push({ ms, resolve })),
     buzz() {},
@@ -150,7 +153,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
         useRef: current => ({ current }), useEffect: fn => effects.push(fn),
         useState: initial => [typeof initial === 'function' ? initial() : initial, value => statuses.push(value)],
       };
-      if (name === 'react-native') return { Platform: { OS: 'ios' }, AppState: appState, AccessibilityInfo: { announceForAccessibility() {} } };
+      if (name === 'react-native') return { Platform: { OS: 'ios' }, AppState: appState, AccessibilityInfo: { announceForAccessibility(text) { announcements.push(text); } } };
       if (name === 'expo') return { requireOptionalNativeModule: () => native ? {} : null };
       if (name === 'expo-router') return { router: { navigate: route => navigation.push(route) } };
       if (name === './auth') return { useAuth: () => ({ ready: true, tokens: {} }) };
@@ -171,7 +174,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
   effects.forEach(fn => { const cleanup = fn(); if (cleanup) cleanups.push(cleanup); });
   return {
     navigation, starts, spoken, spokenLanguages, statuses, sosCalls, gate, appState, view, imports, preferenceUpdates, preferences, meter, speech,
-    flow, flowOptions, messages, events, speaking,
+    flow, flowOptions, messages, events, speaking, announcements,
     // Ends the speech playing now, as if it was said to the end.
     finishSpeech() { const options = speaking.at(-1); speaking.length = 0; options?.onDone?.(); },
     appChange: state => { appState.currentState = state; appListeners.forEach(fn => fn(state)); },
@@ -1373,6 +1376,11 @@ test('SOS and mute during a send are handled while the send already on its way c
     sent(); await flush(); await flush();
     assert.equal(sends, 1, 'sent once, never again');
     assert.equal(app.spoken.some(text => /was sent|not sent/.test(text)), false, 'nothing is said over SOS or mute');
+    // Once things are quiet the result is told, unless Sora is muted.
+    app.finishSpeech(); app.advance(2000);
+    app.flow.offer(app.messages.inbox); await flush();
+    assert.equal(app.spoken.at(-1) === 'Your message was sent to Sam Haddad.', command !== 'Hey Sora mute', command);
+    assert.equal(sends, 1);
     app.cleanup();
   }
 });
@@ -1388,4 +1396,74 @@ test('during the countdown only an app command stops Sora speaking', async () =>
   partial(app, 'stop speaking'); await flush();
   assert.ok(app.speechStops > stops);
   release(); app.cleanup();
+});
+
+const mutedNotice = 'Sora is muted. Say Hey Sora, unmute to use messages.';
+test('muted, a message request starts nothing and tells how to unmute without self-triggering, and unmute still works', async () => {
+  const app = await listening();
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [] };
+  app.flow.offer(app.messages.inbox);
+  final(app, 'Hey Sora mute'); await flush();
+  assert.equal(app.preferences.speak, false);
+  for (const request of ['Hey Sora, send a message to Sam', 'Read my messages']) {
+    final(app, request); await flush(); await flush();
+    assert.equal(app.announcements.at(-1), mutedNotice, request);
+    assert.ok(app.statuses.includes(mutedNotice), request);
+  }
+  assert.equal(app.announcements.length, 2);
+  assert.equal(app.messages.inboxCalls, 0);
+  assert.equal(app.flow.active, false);
+  assert.equal(app.messages.records.length, 0);
+  // The screen reader saying the notice is not taken for the user.
+  final(app, 'Hey Sora unmute'); await flush();
+  assert.equal(app.preferences.speak, false, 'the notice did not unmute Sora');
+  app.tick();
+  await new Promise(resolve => setTimeout(resolve, 750));
+  app.advance(3000);
+  final(app, 'Hey Sora, unmute'); await flush();
+  assert.equal(app.preferences.speak, true);
+  app.advance(3000);
+  final(app, 'send a message to Sam'); await flush(); await flush();
+  assert.equal(app.spoken.at(-1), 'OK. Speak your message for Sam Haddad after the countdown.');
+  app.cleanup();
+});
+
+test('"Hey Sora, yes" answers a message question and is never repaired into a stream command', async () => {
+  const app = await listening();
+  await announce(app);
+  final(app, 'Hey Sora, yes', ['Hey Sora start stream']); await flush();
+  assert.equal(app.spoken.at(-1), note.text);
+  assert.equal(app.navigation.length, 0);
+  app.cleanup();
+});
+
+test('after a warning cuts off a reading, an echo of the message neither stops the warning nor reaches the assistant', async () => {
+  const app = await listening(), questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'Unused', language: 'en' }; });
+  await announce(app);
+  final(app, 'yes'); await flush();
+  void app.speech.alert('car', 'Car ahead.', 'en', new Date(Date.now() + 60000).toISOString()); await flush();
+  assert.equal(app.spoken.at(-1), 'Car ahead.');
+  const release = app.gate.playback('Car ahead.');
+  const stops = app.speechStops;
+  partial(app, 'be home at seven tonight'); await flush();
+  assert.equal(app.speechStops, stops, 'the warning keeps playing');
+  final(app, 'be home at seven tonight'); await flush();
+  assert.deepEqual(questions, []);
+  assert.equal(app.flow.active, true);
+  release(); app.cleanup();
+});
+
+test('while a reply is sent, a short status shows and is cleared afterwards', async () => {
+  const app = await listening();
+  let sent;
+  app.messages.send = () => new Promise(resolve => { sent = resolve; });
+  await composing(app);
+  await countdown(app);
+  app.messages.records[0].resolve({ kind: 'recorded', recording: { uri: 'file:///reply.m4a' } }); await flush(); await flush();
+  assert.equal(app.statuses.at(-1), 'Sending your message to Sam Haddad…');
+  sent(); await flush(); await flush();
+  assert.ok(app.statuses.lastIndexOf('') > app.statuses.lastIndexOf('Sending your message to Sam Haddad…'));
+  assert.equal(app.spoken.at(-1), 'Your message was sent to Sam Haddad.');
+  app.cleanup();
 });

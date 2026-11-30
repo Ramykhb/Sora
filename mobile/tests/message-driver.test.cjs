@@ -49,13 +49,15 @@ async function setup({ levelAt = speechThenSilence, granted = true, prepare, sto
     stop() { log.push('stop'); recorder.recording = false; return stop ? stop() : Promise.resolve(); },
     getStatus() { return { isRecording: recorder.recording, metering: recorder.recording ? levelAt(time.now() - started) : undefined, url: recorder.uri }; },
   };
-  const said = [];
+  const said = [], interruptors = new Set(), statuses = [], notices = [];
   const deps = {
     api,
     fetch: fetch || (async (url, init) => { requests.push({ url, init }); return new Response(JSON.stringify({ text: 'On my way', language: 'en' }), { status: 200 }); }),
     speech: {
       say: async (text, language, options) => { said.push({ text, language, options }); return true; },
-      stop: async () => { log.push('speech-stop'); },
+      stop: async () => { log.push('speech-stop'); interruptors.forEach(fn => fn()); },
+      // Like SpeechController: told about every stop and every new speech.
+      interrupted: fn => { interruptors.add(fn); return () => { interruptors.delete(fn); }; },
     },
     gate,
     recorder: () => recorder,
@@ -63,15 +65,18 @@ async function setup({ levelAt = speechThenSilence, granted = true, prepare, sto
     setAudioMode: async mode => { modes.push(mode); },
     appendAudio: async (form, uri) => { form.append('audio', new Blob([uri], { type: 'audio/mp4' }), 'reply.m4a'); },
     deleteFile: uri => { deleted.push(uri); },
-    vibrate: () => log.push('buzz'),
+    vibrate: style => log.push(style ? `buzz:${style}` : 'buzz'),
     language: () => 'en',
     canSpeak: () => true,
+    muted: () => false,
+    notify: text => notices.push(text),
+    status: text => statuses.push(text),
     random: Math.random,
     now: time.now,
     setTimeout: time.setTimeout,
     clearTimeout: time.clearTimeout,
   };
-  return { driver: createMessageDriver(deps), deps, time, log, deleted, requests, modes, gate, api, recorder, said };
+  return { driver: createMessageDriver(deps), deps, time, log, deleted, requests, modes, gate, api, recorder, said, interruptors, statuses, notices };
 }
 const settled = promise => { const state = { done: false }; promise.then(value => Object.assign(state, { done: true, value }), error => Object.assign(state, { done: true, error })); return state; };
 
@@ -332,4 +337,57 @@ test('every audio mode the reply recorder sets keeps speech audible on a silence
     assert.equal(app.modes.length, 2, ending);
     for (const mode of app.modes) assert.equal(mode.playsInSilentMode, true, ending);
   }
+});
+
+test('speech that starts while a reply is recorded aborts it, while the driver’s own stop never does', async () => {
+  const app = await setup();
+  const result = settled(app.driver.record(new AbortController().signal));
+  await app.time.advance(LIMITS.micRelease);
+  assert.deepEqual(app.log, ['speech-stop', 'permission', 'prepare', 'record'], 'its own stop did not abort it');
+  assert.equal(app.interruptors.size, 1);
+  await app.time.advance(1000);
+  assert.equal(result.done, false);
+  // A camera answer starts playing: it must not be recorded into the reply.
+  app.interruptors.forEach(fn => fn());
+  assert.equal(app.recorder.recording, false, 'the microphone stops at once');
+  await flush();
+  assert.deepEqual(result.value, { kind: 'aborted' });
+  assert.deepEqual(app.deleted, ['file:///reply-1.m4a']);
+  assert.equal(app.interruptors.size, 0, 'no longer listening once the recording ended');
+  assert.equal(app.gate.paused, false);
+
+  // After a finished recording, later speech changes nothing.
+  const done = await setup();
+  const finished = settled(done.driver.record(new AbortController().signal));
+  await done.time.advance(LIMITS.micRelease + 6000);
+  assert.equal(finished.value.kind, 'recorded');
+  assert.equal(done.interruptors.size, 0);
+});
+
+test('mute, notices and the sending status reach the app; sending gives one light haptic a moment later', async () => {
+  const app = await setup();
+  app.deps.muted = () => true;
+  assert.equal(app.driver.muted(), true);
+  app.driver.notify('Sora is muted.');
+  assert.deepEqual(app.notices, ['Sora is muted.']);
+  app.driver.progress('Sending your message to Sam…');
+  assert.deepEqual(app.statuses, ['Sending your message to Sam…']);
+  assert.deepEqual(app.log, [], 'not together with the buzz that ends the recording');
+  await app.time.advance(LIMITS.cue);
+  assert.deepEqual(app.log, ['buzz:light']);
+  app.driver.progress(null);
+  await app.time.advance(LIMITS.cue);
+  assert.deepEqual(app.statuses, ['Sending your message to Sam…', null]);
+  assert.deepEqual(app.log, ['buzz:light']);
+  // Never during a recording, and never throwing.
+  const busy = await setup();
+  const recording = settled(busy.driver.record(new AbortController().signal));
+  busy.driver.progress('Sending…');
+  await busy.time.advance(LIMITS.micRelease + 1000);
+  assert.equal(busy.log.includes('buzz:light'), false);
+  busy.deps.status = () => { throw new Error('gone'); };
+  busy.deps.notify = () => { throw new Error('gone'); };
+  assert.doesNotThrow(() => { busy.driver.progress('x'); busy.driver.notify('x'); });
+  await busy.time.advance(6000);
+  assert.equal(recording.done, true);
 });

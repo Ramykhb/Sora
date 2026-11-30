@@ -30,6 +30,9 @@ const english = {
   accepted: 'Contact added.',
   declined: 'Request declined.',
   failed: 'I couldn\'t reach your messages. Please try again.',
+  // Shown and told to the screen reader, never said by Sora.
+  muted: 'Sora is muted. Say Hey Sora, unmute to use messages.',
+  sending: 'Sending your message to {name}…',
 };
 export type MessageKey = keyof typeof english;
 const messages: Record<VoiceLanguage, Record<MessageKey, string>> = {
@@ -64,6 +67,8 @@ const messages: Record<VoiceLanguage, Record<MessageKey, string>> = {
     accepted: 'تمت إضافة جهة الاتصال.',
     declined: 'تم رفض الطلب.',
     failed: 'تعذر الوصول إلى رسائلك. حاول مرة أخرى.',
+    muted: 'صوت سورا مكتوم. قل «يا سورا، ألغِ كتم الصوت» لاستخدام الرسائل.',
+    sending: 'جارٍ إرسال رسالتك إلى {name}…',
   },
   fr: {
     announceOne: 'Vous avez un message de {name}. Voulez-vous l’écouter ?',
@@ -94,6 +99,8 @@ const messages: Record<VoiceLanguage, Record<MessageKey, string>> = {
     accepted: 'Contact ajouté.',
     declined: 'Demande refusée.',
     failed: 'Impossible d’accéder à vos messages. Réessayez.',
+    muted: 'Sora est en sourdine. Dites « Hé Sora, rétablis le son » pour utiliser les messages.',
+    sending: 'Envoi de votre message à {name}…',
   },
 };
 export function messageText(key: MessageKey, language: VoiceLanguage = voiceLanguage(), values: { name?: string; count?: number; email?: string; list?: string } = {}) {

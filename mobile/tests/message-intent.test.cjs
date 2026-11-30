@@ -31,6 +31,19 @@ for (const [expected, phrases] of [
   });
 }
 
+test('an answer may start with Sora’s name or be said twice', () => {
+  for (const [phrase, expected] of [
+    ['Hey Sora, yes', 'yes'], ['Hé Sora, oui', 'yes'], ['يا سورا، نعم', 'yes'], ['Hey Sora, no thanks', 'no'],
+    ['yes yes', 'yes'], ['Yes, yes.', 'yes'], ['oui oui', 'yes'], ['ouais ouais', 'yes'], ['no no', 'no'], ['Non, non !', 'no'],
+    ['ايه ايه', 'yes'], ['إيه إيه', 'yes'], ['نعم نعم', 'yes'], ['لا لا', 'no'], ['yes please yes please', 'yes'], ['no no no', 'no'],
+    ['Hey Sora, oui oui', 'yes'],
+  ]) assert.equal(yesNo(phrase), expected, phrase);
+  // Only an exact repetition of a whole answer, and still never a question.
+  for (const phrase of ['yes no', 'no yes', 'oui non', 'yes yes what is that', 'yes yes?', 'Hey Sora, yes?', 'Hey Sora', 'Hey Sora, yes start stream', 'yes please yes']) {
+    assert.equal(yesNo(phrase), null, phrase);
+  }
+});
+
 test('only a whole cancel phrase cancels a reply', () => {
   for (const phrase of ['Cancel.', 'cancel', 'Cancel it.', 'cancel that', 'Cancel, please.', 'Annuler', 'Annule.', 'Annulez', 'إلغاء', 'ألغِ', 'الغي',
     'Hey Sora, cancel', 'Hé Sora, annule', 'يا سورا، إلغاء']) assert.equal(isCancel(phrase), true, phrase);

@@ -28,30 +28,46 @@ function deleteFile(uri: string) {
 
 // One message flow for the provider's lifetime: it survives the speech recognizer
 // restarting, which happens every time the microphone is handed to the reply recorder.
-export function useMessageFlow({ enabled, canSpeak }: { enabled: boolean; canSpeak: () => boolean }): HostedFlow {
+type FlowOptions = {
+  enabled: boolean;
+  canSpeak: () => boolean;
+  muted: () => boolean;
+  notify: (text: string) => void;
+  progress: (text: string | null) => void;
+};
+
+export function useMessageFlow({ enabled, canSpeak, muted, notify, progress }: FlowOptions): HostedFlow {
   const { api } = useAuth();
   const { preferences } = usePreferences();
   const recorder = useAudioRecorder(REPLY_RECORDING);
-  const latest = useRef({ canSpeak, recorder, language: preferences.language, vibration: preferences.vibration });
+  const latest = useRef({ canSpeak, muted, notify, progress, recorder, language: preferences.language, vibration: preferences.vibration });
   useEffect(() => {
-    latest.current = { canSpeak, recorder, language: preferences.language, vibration: preferences.vibration };
-  }, [canSpeak, recorder, preferences.language, preferences.vibration]);
+    latest.current = { canSpeak, muted, notify, progress, recorder, language: preferences.language, vibration: preferences.vibration };
+  }, [canSpeak, muted, notify, progress, recorder, preferences.language, preferences.vibration]);
   const [host] = useState(() => {
     const driver = createMessageDriver({
       api,
       fetch: (url, init) => fetch(url, init),
-      speech: { say: (text, language, options) => speech.say(text, language, options), stop: () => speech.stop() },
+      speech: {
+        say: (text, language, options) => speech.say(text, language, options),
+        stop: () => speech.stop(),
+        interrupted: callback => speech.registerInterruptor(callback),
+      },
       gate: voiceAudioGate,
       recorder: (): Recorder => latest.current.recorder,
       requestPermission: () => requestRecordingPermissionsAsync(),
       setAudioMode: mode => setAudioModeAsync(mode),
       appendAudio,
       deleteFile,
-      vibrate: () => {
-        if (latest.current.vibration) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+      vibrate: style => {
+        const impact = style === 'light' ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Heavy;
+        if (latest.current.vibration) void Haptics.impactAsync(impact).catch(() => {});
       },
       language: () => latest.current.language,
       canSpeak: () => latest.current.canSpeak(),
+      muted: () => latest.current.muted(),
+      notify: text => latest.current.notify(text),
+      status: text => latest.current.progress(text),
       random: Math.random,
       now: Date.now,
       setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -68,8 +84,8 @@ export function useMessageFlow({ enabled, canSpeak }: { enabled: boolean; canSpe
     return { flow, poller };
   });
   useEffect(() => {
-    // Signed out, voice commands off, or in the background: nothing is announced.
-    if (!enabled) { host.flow.stop(); return; }
+    // Signed out, voice commands off, or in the background: nothing is announced or sent.
+    if (!enabled) { host.flow.leave(); return; }
     host.poller.start();
     return () => host.poller.stop();
   }, [enabled, host]);

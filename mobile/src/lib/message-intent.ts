@@ -19,8 +19,18 @@ const NO = phrases(
 export function yesNo(transcript: string): 'yes' | 'no' | null {
   // A question is never consent: «إيه؟» asks "what?".
   if (/[?؟]/.test(transcript)) return null;
-  const words = normalize(transcript);
+  // "Hey Sora, yes" is the same answer, and so is "oui oui".
+  const words = once(parse(transcript).words);
   return YES.has(words) ? 'yes' : NO.has(words) ? 'no' : null;
+}
+
+// A phrase said several times over, exactly, counts once.
+function once(words: string) {
+  const tokens = words.split(' ');
+  for (let size = 1; size <= tokens.length / 2; size++) {
+    if (tokens.length % size === 0 && tokens.every((token, index) => token === tokens[index % size])) return tokens.slice(0, size).join(' ');
+  }
+  return words;
 }
 
 const CANCEL = phrases('cancel', 'cancel it', 'cancel that', 'cancel please', 'annuler', 'annule', 'annulez', 'إلغاء', 'ألغِ', 'الغي');

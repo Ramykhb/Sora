@@ -11,8 +11,14 @@ export type RecordResult = { kind: 'recorded'; recording: Recording } | { kind: 
 export type FlowDriver = {
   language(): VoiceLanguage;
   canSpeak(): boolean;
+  // Sora's voice is muted, or answers are not read aloud.
+  muted(): boolean;
   // `private` keeps names, emails and message text away from filtering and cloud speech.
   say(text: string, language: string, options?: { local?: boolean; private?: boolean }): Promise<boolean>;
+  // Shown on screen and told to the screen reader; Sora does not say it.
+  notify(text: string): void;
+  // Shown while a reply is transcribed and sent, with a light haptic; null clears it.
+  progress(text: string | null): void;
   wait(ms: number): Promise<void>;
   buzz(): void;
   inbox(): Promise<Inbox>;
@@ -46,10 +52,13 @@ type Session = {
   using: number;
   abort: AbortController | null;
 };
-// `failed` may succeed if sent again; `refused` will not.
-type Outcome = 'sent' | 'cancelled' | 'gone' | 'failed' | 'refused' | 'closed';
+// `failed` may succeed if sent again; `refused` will not. `interrupted`: other speech or
+// the system cut the recording off.
+type Outcome = 'sent' | 'cancelled' | 'gone' | 'failed' | 'refused' | 'closed' | 'interrupted';
 type Question =
-  | { kind: 'announce' | 'hearAgain' | 'askReply'; group: Group }
+  // `cut`: offered again after its reading was cut off; its words may still echo.
+  | { kind: 'announce' | 'hearAgain'; group: Group; cut?: Group }
+  | { kind: 'askReply'; group: Group }
   | { kind: 'request' | 'confirmCompose'; contact: ContactInfo }
   | { kind: 'confirmWhich'; contacts: ContactInfo[]; index: number }
   | { kind: 'noSpeech' | 'interruptedReply' | 'notSent'; session: Session };
@@ -106,6 +115,12 @@ export class MessageFlow {
   private inbox: Inbox | null = null;
   private announced = new Set<string>();
   private heard = new Set<string>();
+  // Replies still being sent after the user moved on: each goes out once, unless the app is left.
+  private outbox = new Set<Session>();
+  // What became of them, told once nothing else is said. Only a failed send keeps its session open.
+  private results: { session: Session; outcome: Outcome }[] = [];
+  // Deliveries in progress, for the status shown meanwhile.
+  private delivering = 0;
 
   constructor(private driver: FlowDriver) {}
 
@@ -118,7 +133,9 @@ export class MessageFlow {
 
   offer(inbox: Inbox) {
     this.inbox = inbox;
-    if (this.step || this.warning || !this.driver.canSpeak()) return;
+    if (this.step || this.warning || this.muted() || !this.driver.canSpeak()) return;
+    // A reply's result comes first; announcements follow with a later offer.
+    if (this.report()) return;
     this.queue = [
       ...this.groups(inbox, message => !this.isHeard(message))
         .filter(group => group.messages.some(message => !this.announced.has(message.id)))
@@ -132,34 +149,45 @@ export class MessageFlow {
   hear(transcript: string): boolean {
     const text = transcript.trim();
     if (!text) return false;
+    if (this.muted()) return this.hearMuted(text);
     const step = this.step;
     const input = voiceInput(text);
     const command = input?.kind === 'command' ? input.action : null;
-    // Sora's own countdown and the reply being sent are not commands. Before recording
-    // starts, "cancel" drops the reply, and "stop speaking" ends the flow and is left to the app.
-    if (step?.kind === 'record' || step?.kind === 'send') {
-      const counting = step.kind === 'record' && !step.session.abort;
+    // Sora's own countdown is not a command. Before recording starts, "cancel" drops the
+    // reply, and "stop speaking" ends the flow and is left to the app.
+    if (step?.kind === 'record') {
+      const counting = !step.session.abort;
       if (counting && command === 'stop-speaking') { this.end(); return false; }
       if (counting && isCancel(text)) this.tell('cancelled', {}, () => this.next());
       return true;
     }
+    // The reply is still sent, once, and its result told later; what was said is handled as usual.
+    if (step?.kind === 'send') { this.detach(step); return this.hear(text); }
     if (step?.kind === 'read' || step?.kind === 'paused') {
       if (command === 'repeat-answer') { this.run({ kind: 'read', group: step.group, index: step.index }); return true; }
       // The speaker heard through the microphone must not reach the assistant.
       if (!command && echoes(text, step.group)) return true;
     }
-    // While the reply question is still being said, words of the message are its echo,
-    // even when they sound like an answer or a command.
-    if (step?.kind === 'ask' && step.question.kind === 'askReply' && this.spoken !== step && !command && echoes(text, step.question.group)) return true;
+    // While the question after a reading is still being said, words of the message are its
+    // echo, even when they sound like an answer or a command.
+    const echoed = step?.kind === 'ask' ? echoSource(step.question) : null;
+    if (step?.kind === 'ask' && echoed && this.spoken !== step && !command && echoes(text, echoed)) return true;
     if (this.query(text) || this.composeRequest(text)) return true;
     if (!step) return this.contactName(text);
     if (step.kind === 'ask') {
       const answer = yesNo(text);
-      // During a warning the question may not have been heard; it is asked again afterwards.
-      if (answer) { if (!this.warning) this.answer(step.question, answer === 'yes'); return true; }
+      if (answer) {
+        // During a warning the question may not have been heard; it is asked again afterwards.
+        if (this.warning) return true;
+        // Consent needs the name and email heard to the end: an early yes asks again.
+        const consent = step.question.kind === 'request' || step.question.kind === 'confirmWhich';
+        if (consent && answer === 'yes' && this.spoken !== step) this.run({ kind: 'ask', question: step.question, repeated: step.repeated });
+        else this.answer(step.question, answer === 'yes');
+        return true;
+      }
       if (command === 'repeat-answer') { this.repeat(step.question); return true; }
       // A late echo of the message just read.
-      if (step.question.kind === 'askReply' && !command && echoes(text, step.question.group)) return true;
+      if (echoed && !command && echoes(text, echoed)) return true;
     }
     // "Stop speaking" and any other command or question end the flow and are handled normally.
     this.end();
@@ -177,7 +205,8 @@ export class MessageFlow {
     const step = this.step;
     if (!text || !step || voiceInput(text)?.kind === 'command') return false;
     if (step.kind === 'read' || step.kind === 'paused') return echoes(text, step.group);
-    return step.kind === 'ask' && step.question.kind === 'askReply' && this.spoken !== step && echoes(text, step.question.group);
+    const echoed = step.kind === 'ask' ? echoSource(step.question) : null;
+    return !!echoed && this.spoken !== step && echoes(text, echoed);
   }
 
   interrupt(finished: Promise<void>) {
@@ -195,10 +224,23 @@ export class MessageFlow {
     void Promise.resolve(finished).then(resume, resume);
   }
 
-  stop() { this.end(); }
+  // Ends the conversation. A reply already recorded is still sent, once, and told later.
+  stop() {
+    const step = this.step;
+    if (step?.kind === 'send') this.detach(step); else this.end();
+  }
+
+  // Leaving the app or turning messages off: nothing more is sent, and no result is told.
+  // A send already on its way finishes silently.
+  leave() {
+    this.end();
+    for (const session of this.outbox) this.close(session);
+    this.outbox.clear();
+    for (const { session } of this.results.splice(0)) this.close(session);
+  }
 
   reset() {
-    this.end();
+    this.leave();
     this.warning = null;
     this.announced.clear();
     this.heard.clear();
@@ -224,15 +266,19 @@ export class MessageFlow {
   private async take(session: Session, generation: number) {
     const live = () => generation === this.generation && !session.closed;
     const values = session.intro === 'composeIntro' ? { name: nameOf(session.contact) } : {};
-    await this.line(session.intro, values, true);
+    // A line not said to the end (muted, or other speech took over) is no countdown:
+    // recording would then start unannounced.
+    if (!(await this.line(session.intro, values, true))) { if (live()) this.unvoiced(session); return; }
     if (!live()) return;
     // The numbers start one second apart, and each waits for the one before to be said.
     for (const key of ['countdown3', 'countdown2'] as const) {
-      await Promise.all([this.line(key, {}, true), this.pause(COUNTDOWN_MS)]);
+      const [said] = await Promise.all([this.line(key, {}, true), this.pause(COUNTDOWN_MS)]);
       if (!live()) return;
+      if (!said) { this.unvoiced(session); return; }
     }
-    await this.line('countdown1', {}, true);
+    const said = await this.line('countdown1', {}, true);
     if (!live()) return;
+    if (!said) { this.unvoiced(session); return; }
     this.buzz();
     const abort = new AbortController();
     session.abort = abort;
@@ -252,14 +298,38 @@ export class MessageFlow {
       if (session.retried) this.tell('nothingSent', {}, () => this.next());
       else this.run(ask({ kind: 'noSpeech', session }));
     } else if (result?.kind === 'aborted') {
-      this.run(ask({ kind: 'interruptedReply', session }));
+      this.interrupted(session);
     } else {
       this.tell('nothingSent', {}, () => this.next());
     }
   }
 
-  // Transcribes once, then sends. Never rejects.
+  // The countdown was not heard: muted, the flow ends without a word; otherwise Sora asks
+  // whether to try again.
+  private unvoiced(session: Session) {
+    if (this.muted()) this.end(); else this.interrupted(session);
+  }
+
+  // Sora asks whether to record again, but never over the speech that cut the reply off:
+  // until it can speak, the question waits with the replies' results.
+  private interrupted(session: Session) {
+    if (this.canSpeak()) { this.run(ask({ kind: 'interruptedReply', session })); return; }
+    this.results.push({ session, outcome: 'interrupted' });
+    // The session stays open for the retry, so ending the dialogue must not close it.
+    this.session = null;
+    this.end();
+  }
+
+  // Transcribes once, then sends. Never rejects. A status shows meanwhile.
   private async deliver(session: Session): Promise<Outcome> {
+    this.delivering++;
+    this.progress(session);
+    try { return await this.transmit(session); } finally {
+      if (--this.delivering === 0) this.progress(null);
+    }
+  }
+
+  private async transmit(session: Session): Promise<Outcome> {
     try {
       if (!session.reply) {
         const recording = session.recording;
@@ -292,8 +362,38 @@ export class MessageFlow {
       case 'gone': this.tell('contactGone', { name }, () => this.end()); return;
       case 'failed': this.run(ask({ kind: 'notSent', session })); return;
       case 'refused': this.tell('nothingSent', {}, () => this.end()); return;
+      case 'interrupted': this.run(ask({ kind: 'interruptedReply', session })); return;
       case 'closed': return;
     }
+  }
+
+  // The user spoke while the reply was being sent: the send goes on outside the dialogue.
+  private detach(step: Extract<Step, { kind: 'send' }>) {
+    const { session } = step;
+    const result = step.result ??= this.deliver(session);
+    this.outbox.add(session);
+    // The outbox owns the session now, so ending the dialogue does not close it.
+    this.session = null;
+    this.end();
+    void result.then(outcome => this.settled(session, outcome));
+  }
+
+  private settled(session: Session, outcome: Outcome) {
+    // Left or reset meanwhile: nothing is told.
+    if (!this.outbox.delete(session)) return;
+    // Only a failed send keeps its recording, to be sent again with the same ID.
+    if (outcome !== 'failed') this.close(session);
+    if (outcome === 'closed') return;
+    this.results.push({ session, outcome });
+    try { this.report(); } catch { this.end(); }
+  }
+
+  // Tells the oldest result once Sora is free to speak.
+  private report() {
+    if (this.step || this.warning || !this.results.length || this.muted() || !this.canSpeak()) return false;
+    const { session, outcome } = this.results.shift()!;
+    this.delivered(session, outcome);
+    return true;
   }
 
   // A driver call that reads the recording; it is not deleted until the call settles.
@@ -378,6 +478,8 @@ export class MessageFlow {
         // The timer starts when Sora stops speaking, also when the user cut it off.
         void this.line(key, values).then(completed => proceed(() => {
           if (completed) this.spoken = step;
+          // Muted, the question was never heard: no answer is waited for.
+          else if (this.muted()) { this.end(); return; }
           this.startTimer(() => this.unanswered(step));
         }));
         return;
@@ -390,6 +492,8 @@ export class MessageFlow {
           : this.line('noText');
         void spoken.then(completed => proceed(() => {
           if (!completed) {
+            // Muted: the message stays unread and waits.
+            if (this.muted()) { this.end(); return; }
             this.step = { kind: 'paused', group, index };
             this.startTimer(() => this.run(ask(this.reoffer(group, index))));
             return;
@@ -520,7 +624,7 @@ export class MessageFlow {
   // Offers what is left of a cut-off reading again.
   private reoffer(group: Group, index: number): Question {
     const rest = { contact: group.contact, messages: group.messages.slice(index) };
-    return { kind: rest.messages.some(message => !this.isHeard(message)) ? 'announce' : 'hearAgain', group: rest };
+    return { kind: rest.messages.some(message => !this.isHeard(message)) ? 'announce' : 'hearAgain', group: rest, cut: group };
   }
 
   private query(text: string) {
@@ -553,14 +657,20 @@ export class MessageFlow {
     this.tell('unrepliedSummary', { list }, () => this.next());
   }
 
-  private composeRequest(text: string) {
+  // A request to write to someone, with the contacts it matched in the last inbox.
+  private composeWanted(text: string) {
     const target = composeTarget(text);
-    if (!target) return false;
-    // Loose wording and unlikely names are only messages when a contact has that name.
-    const known = matchContacts(target.name, this.inbox?.contacts ?? []).length > 0;
-    if (!known && (!target.explicit || target.unlikely)) return false;
-    this.queue = [];
+    if (!target) return null;
     const before = matchContacts(target.name, this.inbox?.contacts ?? []);
+    // Loose wording and unlikely names are only messages when a contact has that name.
+    return before.length || (target.explicit && !target.unlikely) ? { target, before } : null;
+  }
+
+  private composeRequest(text: string) {
+    const wanted = this.composeWanted(text);
+    if (!wanted) return false;
+    const { target, before } = wanted;
+    this.queue = [];
     this.run(this.work(() => this.driver.inbox(), inbox => {
       this.inbox = inbox;
       const matches = matchContacts(target.name, accepted(inbox.contacts));
@@ -613,6 +723,30 @@ export class MessageFlow {
     } catch { return Promise.resolve(false); }
   }
 
+  // Muted, nothing can be heard: no question stays open and nothing new starts. A message
+  // request gets a notice on screen and from the screen reader; anything else is the app's.
+  private hearMuted(text: string) {
+    const step = this.step;
+    if (step?.kind === 'send') this.detach(step); else if (step) this.end();
+    if (!messageQuery(text) && !this.composeWanted(text)) return false;
+    try { this.driver.notify(messageText('muted', this.driver.language())); } catch { /* the request is still dropped */ }
+    return true;
+  }
+
+  private muted() {
+    try { return this.driver.muted() === true; } catch { return false; }
+  }
+
+  private canSpeak() {
+    try { return this.driver.canSpeak() === true; } catch { return false; }
+  }
+
+  private progress(session: Session | null) {
+    try {
+      this.driver.progress(session ? messageText('sending', this.driver.language(), { name: nameOf(session.contact) }) : null);
+    } catch { /* only a status */ }
+  }
+
   private isHeard(message: InboxMessage) { return message.heard_at !== null || this.heard.has(message.id); }
 
   private markHeard(message: InboxMessage) {
@@ -639,6 +773,12 @@ export class MessageFlow {
 
 function requests(inbox: Inbox) {
   return inbox.requests.filter(contact => contact.incoming && contact.status === 'pending');
+}
+
+// The messages whose echo may follow this question: those just read, or cut off.
+function echoSource(question: Question): Group | null {
+  if (question.kind === 'askReply') return question.group;
+  return question.kind === 'announce' || question.kind === 'hearAgain' ? question.cut ?? null : null;
 }
 
 // Most of what was heard is in the messages being read.

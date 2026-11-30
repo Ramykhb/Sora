@@ -19,6 +19,8 @@ export const LIMITS = {
   transcribe: 45000,
   send: 60000,
   text: 1000,
+  // The sending haptic comes this long after the buzz that ends the recording.
+  cue: 400,
 };
 
 export type RecorderStatus = { isRecording: boolean; metering?: number; mediaServicesDidReset?: boolean; url?: string | null };
@@ -41,6 +43,8 @@ export type DriverDeps = {
   speech: {
     say(text: string, language: string, options: { local?: boolean; private?: boolean }): Promise<boolean>;
     stop(): Promise<void>;
+    // Called whenever speech is stopped or new speech starts; returns the unsubscribe.
+    interrupted(callback: () => void): () => void;
   };
   gate: { suspend(): () => void };
   recorder(): Recorder;
@@ -49,9 +53,14 @@ export type DriverDeps = {
   // Adds the recording to a form as `audio`, with a file name and an allowed audio type.
   appendAudio(form: FormData, uri: string): Promise<void>;
   deleteFile(uri: string): void;
-  vibrate(): void;
+  vibrate(style?: 'light'): void;
   language(): VoiceLanguage;
   canSpeak(): boolean;
+  muted(): boolean;
+  // Shows a status and tells the screen reader.
+  notify(text: string): void;
+  // The status shown while a reply is sent; null clears it.
+  status(text: string | null): void;
   random(): number;
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
@@ -124,6 +133,7 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
 
   // A reply recording waits for the one before it to stop: there is one recorder.
   let recorderFree: Promise<unknown> = Promise.resolve();
+  let recording = false;
   function record(signal: AbortSignal): Promise<RecordResult> {
     const run = recorderFree.then(() => recordOnce(signal));
     recorderFree = run.catch(() => {});
@@ -173,7 +183,9 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
       wakers.add(cancel);
       pending.then(value => { finish(); resolve(signal.aborted ? null : value); }, error => { finish(); reject(error); });
     });
+    let unlisten = () => {};
     const release = deps.gate.suspend();
+    recording = true;
     // A stalled recorder still ends.
     const cap = deps.setTimeout(() => { stalled = true; own.abort(); }, LIMITS.prepare + LIMITS.record);
     try {
@@ -181,6 +193,11 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
       // Checked right before stopping speech, so that a safety warning is never silenced.
       if (signal.aborted) return halt();
       await bounded(deps.speech.stop(), LIMITS.stop).catch(() => {});
+      // From here on, any other speech (a camera answer, a warning) would play into the
+      // reply: it ends the recording instead. Registered after the stop above, so that
+      // the driver never interrupts itself.
+      if (signal.aborted) return halt();
+      try { unlisten = deps.speech.interrupted(() => own.abort()); } catch { /* the warning hold still applies */ }
       const deadline = deps.now() + LIMITS.prepare;
       const left = () => Math.max(0, deadline - deps.now());
       const permission = await step(() => deps.requestPermission(), left());
@@ -217,6 +234,7 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
       keep = true;
       return { kind: 'recorded', recording: { uri } };
     } finally {
+      try { unlisten(); } catch { /* nothing more can abort it */ }
       deps.clearTimeout(cap);
       outer.removeEventListener('abort', forward);
       signal.removeEventListener('abort', onAbort);
@@ -230,6 +248,7 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
         // warning preparing its audio meanwhile is not switched to a mode that mutes it.
         await bounded(deps.setAudioMode({ allowsRecording: false, playsInSilentMode: true }), LIMITS.stop).catch(() => {});
       }
+      recording = false;
       release();
     }
   }
@@ -249,6 +268,13 @@ export function createMessageDriver(deps: DriverDeps): FlowDriver {
   return {
     language: () => deps.language(),
     canSpeak: () => deps.canSpeak(),
+    muted: () => deps.muted(),
+    notify: text => { try { deps.notify(text); } catch { /* only a notice */ } },
+    progress: text => {
+      try { deps.status(text); } catch { /* only a status */ }
+      // One light haptic, apart from the recording's own buzz, and never into a recording.
+      if (text) deps.setTimeout(() => { if (!recording) { try { deps.vibrate('light'); } catch { /* optional */ } } }, LIMITS.cue);
+    },
     // Only these two options reach speech: private lines stay off cloud voices.
     say: (text, language, options = {}) => deps.speech.say(text, language, {
       ...(options.local ? { local: true } : {}),
