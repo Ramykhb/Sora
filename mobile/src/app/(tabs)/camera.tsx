@@ -12,7 +12,8 @@ import { NavigationBar } from 'expo-navigation-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useHandsFreeQuestions, useVoiceCommands, useVoiceStreamControls } from '@/providers/voice-commands';
 import { useAuth } from '@/providers/auth';
-import { cameraFeedback, isHistoricalQuestion } from '@/lib/camera-feedback';
+import { answerFeedback } from '@/lib/camera-feedback';
+import { useConnectionFeedback, useTaskFeedback } from '@/hooks/use-camera-feedback';
 import { usePreferences } from '@/providers/preferences';
 import type { StreamCommand } from '@/lib/voice-commands';
 import type { Answer, CaptureSession, Frame } from '@/lib/api';
@@ -54,7 +55,16 @@ function Capture() {
   const { search, send: searchCommand, connection: searchConnection, camera: searchCamera, onEvent: searchEvent } = useGuidedSearch(
     mode === 'live' && session?.status === 'active' && focused && foreground && !streamPaused ? session.id : undefined, language,
   );
-  const cameraConnection = useCallback((ready: boolean) => { setConnected(ready); searchCamera(ready); }, [searchCamera]);
+  const viewGeneration = useRef(0);
+  const cameraConnection = useCallback((ready: boolean) => {
+    setConnected(ready); searchCamera(ready);
+    if (!ready) { viewGeneration.current++; setViewTip(null); }
+  }, [searchCamera]);
+  const feedbackTask = mode === 'live' && focused && foreground && !streamPaused && !search && session?.status === 'active'
+    ? session.id + ':' + facing : undefined;
+  const connectionTip = useConnectionFeedback(preferences.guidance ? feedbackTask : undefined, connected, language);
+  const currentTip = preferences.guidance && connected && !busy && feedbackTask ? viewTip : null;
+  useTaskFeedback(currentTip ? feedbackTask + ':answer' : undefined, currentTip, language);
   useEffect(() => {
     if (!session || session.status !== 'active' || mode !== 'live' || !focused || !foreground) return;
     let cancelled = false;
@@ -137,12 +147,12 @@ function Capture() {
     if (streamPaused) throw new Error('Your stream is paused. Say Hey Sora, resume stream first.');
     if (!connected) throw new Error('Your stream is still connecting. Please try your question again in a moment.');
     if (busy || starting.current) throw new Error('Please wait for the current request to finish, then ask again.');
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setViewTip(null);
+    const generation = viewGeneration.current;
     try {
       const answer = await api.request<Answer>(`/sessions/${session.id}/questions`, 'POST', { question, scope: 'auto', language, location: await questionLocation(question) });
       setVoiceAnswer(answer.answer);
-      const tip = cameraFeedback(answer.uncertain, answer.answer, answer.processing_warnings, !isHistoricalQuestion(question), language);
-      setViewTip(tip);
+      if (generation === viewGeneration.current) setViewTip(answerFeedback(answer));
       return answer;
     } finally { setBusy(false); }
   }, `${session?.id}:${streamPaused}:${language}`);
@@ -200,6 +210,7 @@ function Capture() {
     if (Platform.OS === 'web') form.append('image', await (await fetch(uri)).blob(), name);
     else form.append('image', { uri, type: mime, name } as unknown as Blob);
     form.append('force', 'true');
+    if (mode === 'text') form.append('ocr_feedback', 'true');
     setUploading(true);
     let value: { frame?: Frame | null; reason?: string };
     try { value = await api.upload<{ frame?: Frame | null; reason?: string }>(`/sessions/${sessionId}/frames`, form); }
@@ -263,12 +274,12 @@ function Capture() {
         {preferences.voiceCommands && <Label style={{ color: controlColor, textAlign: 'center' }} size={12}>{voice.status}</Label>}
         {mode === 'live' && routePlayback && routePlayback.text !== voiceAnswer && <RouteAnswer text={routePlayback.text} language={routePlayback.language} color={controlColor} onError={setError} />}
         {!!voiceAnswer && <RouteAnswer text={voiceAnswer} language={language} color={controlColor} onError={setError} />}
-        {!!viewTip && <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}><Icon name="camera-outline" size={18} color={controlColor} /><Label accessibilityLiveRegion="polite" style={{ color: controlColor, flex: 1 }} size={12}>{viewTip}</Label></View>}
+        {!!(currentTip || connectionTip) && <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}><Icon name="camera-outline" size={18} color={controlColor} /><Label accessibilityLiveRegion={preferences.speak ? 'none' : 'polite'} style={{ color: controlColor, flex: 1 }} size={12}>{currentTip || connectionTip}</Label></View>}
         {busy && <Label accessibilityLiveRegion="polite" style={{ color: controlColor, textAlign: 'center' }}>Processing your request…</Label>}
         </ScrollView>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <Tap label="Choose image from gallery" disabled={busy} onPress={() => void run(async () => { const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 }); if (!picked.canceled) await upload(picked.assets[0].uri, picked.assets[0].mimeType || 'image/jpeg', picked.assets[0].fileName || 'gallery.jpg'); })} style={roundStyle}><Icon name="image-outline" color={dark ? controlColor : colors.primary} size={29} /></Tap>
-          <Tap label={mode === 'live' ? 'Capture and describe current scene' : 'Capture image'} disabled={busy || streamPaused} onPress={() => void run(capture)} style={{ width: 86, height: 86, borderRadius: 43, borderWidth: 5, borderColor: colors.cameraFrame, padding: 4, boxShadow: colors.primaryShadow }}><LinearGradient colors={colors.buttonGradient} style={{ flex: 1, borderRadius: 40 }} /></Tap>
+          <Tap label={mode === 'live' ? 'Capture and describe current scene' : mode === 'text' ? 'Capture and read text' : 'Capture image'} disabled={busy || streamPaused} onPress={() => void run(capture)} style={{ width: 86, height: 86, borderRadius: 43, borderWidth: 5, borderColor: colors.cameraFrame, padding: 4, boxShadow: colors.primaryShadow }}><LinearGradient colors={colors.buttonGradient} style={{ flex: 1, borderRadius: 40 }} /></Tap>
           <Tap label="Switch camera" disabled={busy} onPress={() => { searchCamera(false); setFacing(value => value === 'back' ? 'front' : 'back'); }} style={roundStyle}><Icon name="camera-reverse-outline" color={controlColor} size={30} /></Tap>
         </View>
         </View>

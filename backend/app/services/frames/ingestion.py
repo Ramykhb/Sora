@@ -17,7 +17,7 @@ from app.services.ai.models import models
 from app.services.ai.safety import guard_caption
 from app.services.events import events
 from app.services.frames.processing import Analysis, analyze_image, prepare_image, read_text, vision_image
-from app.services.frames.selection import rejection_reason
+from app.services.frames.selection import reading_quality, rejection_reason
 from app.services.sessions import create_session, get_session
 from app.services.storage.object_store import delete_image, put_image
 
@@ -45,6 +45,7 @@ async def ingest_bytes(
     detected_objects: list[dict] | None = None,
     emit_alerts: bool = True,
     objects_only: bool = False,
+    ocr_feedback: bool = False,
 ) -> IngestResult:
     if objects_only and (not force or detected_objects is None):
         raise ValueError("Object-only evidence requires a forced snapshot with matching detections")
@@ -78,7 +79,8 @@ async def ingest_bytes(
         if objects_only:
             analysis = Analysis("", 0, detected_objects)
         elif detected_objects is None:
-            analysis = await asyncio.to_thread(analyze_image, prepared, ocr_language)
+            options = {"feedback": True} if ocr_feedback else {}
+            analysis = await asyncio.to_thread(analyze_image, prepared, ocr_language, **options)
         else:
             # Reuse the fast detector's result for this exact source frame.
             try:
@@ -90,6 +92,11 @@ async def ingest_bytes(
                 warnings.append(exc.code)
             analysis = Analysis(ocr, confidence, detected_objects)
         warnings.extend(analysis.warnings)
+        if ocr_feedback and not any(code in warnings for code in ("ocr_unavailable", "ocr_busy", "ocr_timeout")):
+            if not analysis.ocr_text.strip() or "ocr_partial" in warnings:
+                issue = reading_quality(prepared)
+                if issue:
+                    warnings.append(issue)
         caption = ""
         scene_flags = []
         scene = None
@@ -122,8 +129,8 @@ async def ingest_bytes(
                 embedding = await models.embed(text)
             except BackendError as exc:
                 warnings.append(exc.code)
-        if force and rejection_reason(prepared, None):
-            warnings.append("quality_override")
+        if force and (issue := rejection_reason(prepared, None)):
+            warnings.extend(["quality_override", issue])
         await get_session(session_id, active=True)
         frame_id = uuid4()
         keys = [
@@ -159,7 +166,7 @@ async def ingest_bytes(
                 search_text=text,
                 embedding=embedding,
                 embedding_model=settings.embedding_model if embedding else None,
-                processing_warnings=warnings,
+                processing_warnings=list(dict.fromkeys(warnings)),
                 processing_ms=(perf_counter() - start) * 1000,
                 enrichment_status="skipped" if objects_only else "pending" if defer_enrichment else "complete",
                 captured_at=timestamp,

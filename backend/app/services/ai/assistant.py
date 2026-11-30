@@ -94,10 +94,13 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                 # A stationary view may have been deduplicated for minutes.
                 # A question makes this newly received view useful evidence;
                 # keep its actual receipt timestamp, never refresh an old row.
-                await ingest_bytes(
+                result = await ingest_bytes(
                     snapshot[0], session_id, captured_at=snapshot[1],
                     force=True, defer_enrichment=True, emit_alerts=False,
                 )
+                if result.frame is not None:
+                    snapshot_warnings.extend(code for code in result.frame.processing_warnings
+                                             if code in ("too_dark", "too_blurry"))
             except BackendError as exc:
                 snapshot_warnings.append(exc.code)
     frames, warnings, scope = await retrieve_frames(
@@ -135,7 +138,22 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
             "fr": "Je ne peux pas lire clairement le texte.",
             "ar": "لا أستطيع قراءة النص بوضوح.",
         })[language]
-        warnings.append("ocr_unreadable")
+        ocr_errors = {"ocr_timeout", "ocr_unavailable", "ocr_busy"}
+        warnings.extend(code for frame in frames for code in frame.processing_warnings if code in ocr_errors)
+        if scope != "memory" and "ocr_timeout" in warnings:
+            answer = {
+                "en": "Text reading timed out before I could read the text.",
+                "fr": "Le délai de lecture a été dépassé avant que je puisse lire le texte.",
+                "ar": "انتهت مهلة القراءة قبل أن أتمكن من قراءة النص.",
+            }[language]
+        elif scope != "memory" and ocr_errors.intersection(warnings):
+            answer = {
+                "en": "Text reading is unavailable right now.",
+                "fr": "La lecture de texte est actuellement indisponible.",
+                "ar": "قراءة النص غير متاحة حالياً.",
+            }[language]
+        elif not ocr_errors.intersection(warnings):
+            warnings.append("ocr_unreadable")
     elif frames:
         images, context = [], []
         # Reading retained text does not need another expensive image encoding
@@ -398,6 +416,11 @@ async def answer_question(session_id, request, source="text", requester_id=None)
             answer = STALE[language] if scope == "recent" else UNKNOWN[language]
             uncertain = True
             warnings.append("evidence_expired_during_inference")
+    if uncertain and not (watch_request or place_question or IDENTITY_QUESTION.search(request.question)):
+        if scope == "memory":
+            warnings.append("historical_evidence")
+        elif answer == STALE[language] and not {"current_view_timeout", "evidence_expired_during_inference"}.intersection(warnings):
+            warnings.append("current_view_unavailable")
     row = QuestionAnswer(
         session_id=session_id,
         question=request.question,

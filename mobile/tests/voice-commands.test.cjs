@@ -99,10 +99,10 @@ test('listening stays paused until every audio user releases it', () => {
 });
 
 const providerSource = ts.transpileModule(fs.readFileSync(require.resolve('../src/providers/voice-commands.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en', watchApi, vibration = false } = {}) {
+function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en', watchApi, vibration = false, guidance = true } = {}) {
   const effects = [], cleanups = [], listeners = new Map(), navigation = [], starts = [], spoken = [], spokenLanguages = [], statuses = [], timers = new Map();
   const speaking = [], appListeners = [], events = [], announcements = [];
-  const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, language, vibration };
+  const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, language, vibration, guidance };
   const preferenceUpdates = [];
   const sosCalls = [];
   const gate = new VoiceAudioGate();
@@ -484,7 +484,8 @@ async function voiceStartCamera(granted, { active = false, sessionStatus = 'acti
       if (name === '@/lib/speech') return { speech: { async answer(text) { spoken.push(text); }, async stop() {}, async alert(...args) { alerts.push(args); }, getRoutePlayback: () => null, subscribeRoute: () => () => {} } };
       if (name === '@/lib/live') return { connectLive: (_, path, handler) => { liveEvent = handler; return { close() {} }; } };
       if (name === '@/hooks/use-guided-search') return { useGuidedSearch: () => ({ connection() {}, camera() {}, onEvent() {} }) };
-      if (name === '@/lib/camera-feedback') return { cameraFeedback: () => null, isHistoricalQuestion: () => false };
+      if (name === '@/lib/camera-feedback') return { answerFeedback: () => null };
+      if (name === '@/hooks/use-camera-feedback') return { useTaskFeedback() {}, useConnectionFeedback: () => null };
       if (name === '@/lib/question-location') return { questionLocation: async () => ({ latitude: 33.89, longitude: 35.5 }) };
       return {};
     },
@@ -1571,6 +1572,50 @@ test('guided search drops camera evidence at disconnect and rejects events after
   search.onEvent({ guided_search: searchCue(4, 'Laptop centered.', 'centered', 13000) });
   assert.deepEqual(cues, [right, null, left]);
   cleanups.forEach(cleanup => cleanup?.());
+});
+
+test('camera feedback waits, drops stale cues, deduplicates, and yields to urgent warnings', async () => {
+  const app = await listening({ watchApi: watchInbox(), vibration: false });
+  const { offerFeedback } = app.view.props.value;
+  const blocker = app.gate.playback('Answer in progress.');
+  const clearBlur = offerFeedback('reading-1', 'Hold the camera steady.', 'en');
+  app.tick(); await flush();
+  assert.deepEqual(app.spoken, []);
+  clearBlur(); blocker();
+  app.advance(1800); app.tick(); await flush();
+  assert.deepEqual(app.spoken, []);
+  offerFeedback('reading-1', 'Show the page in better light.', 'en');
+  app.tick(); await flush();
+  assert.deepEqual(app.spoken, ['Show the page in better light.']);
+  await app.speech.alert('urgent-camera', 'Obstacle ahead.', 'en', new Date(Date.now() + 10000).toISOString());
+  assert.equal(app.spoken.at(-1), 'Obstacle ahead.');
+  app.finishSpeech();
+  offerFeedback('reading-1', 'Show the page in better light.', 'en');
+  app.tick(); await flush();
+  assert.equal(app.spoken.filter(message => message === 'Show the page in better light.').length, 1);
+  assert.equal(app.events.includes('acquired') || app.events.includes('centered'), false);
+  app.cleanup();
+});
+
+test('ordinary camera tips respect guidance, mute, and message recordings', async () => {
+  const disabled = await listening({ watchApi: watchInbox(), guidance: false });
+  disabled.view.props.value.offerFeedback('reading', 'Possible crop.', 'en');
+  disabled.tick(); await flush();
+  assert.deepEqual(disabled.spoken, []);
+  disabled.cleanup();
+
+  const app = await listening({ watchApi: watchInbox() });
+  await composing(app); await countdown(app);
+  const cancel = app.view.props.value.offerFeedback('reading', 'Possible crop.', 'en');
+  app.tick(); await flush();
+  assert.equal(app.spoken.includes('Possible crop.'), false);
+  cancel();
+  app.flow.stop(); app.finishSpeech();
+  final(app, 'Hey Sora mute'); await flush();
+  app.view.props.value.offerFeedback('reading-2', 'Hold the camera steady.', 'en');
+  app.advance(2000); app.tick(); await flush();
+  assert.equal(app.spoken.includes('Hold the camera steady.'), false);
+  app.cleanup();
 });
 
 test('watch notices stay pending through message recording and recorded tails cannot change watches', async () => {

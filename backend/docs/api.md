@@ -7,11 +7,13 @@ All HTTP data endpoints start with `/api/v1` and require `Authorization: Bearer 
 - `POST /sessions`: JSON `{"consent":true,"language":"en","alerts_enabled":false}`. Returns persisted `id` and expiry.
 - `GET /sessions`: paginated sessions; `GET/PATCH/DELETE /sessions/{id}` for details, language/alert preference changes and full deletion.
 - `POST /sessions/{id}/close`: stop capture but keep retained memory until expiry.
-- `POST /sessions/{id}/frames`: multipart `image`, optional `force` and timezone-aware `captured_at`. Returns `status=stored` plus frame, or `status=rejected` with `too_dark`, `too_blurry`, `duplicate`, or `uninformative`. Force is intended for controlled tests, not the live camera.
+- `POST /sessions/{id}/frames`: multipart `image`, optional `force` and timezone-aware `captured_at`. Returns `status=stored` plus frame, or `status=rejected` with `too_dark`, `too_blurry`, `duplicate`, or `uninformative`.
 - `GET /sessions/{id}/frames`: newest-first timeline, optional `since`, `until`, `limit` (1–200), `offset`.
 - `GET /sessions/{id}/frames/search?q=...`: semantic plus lexical memory search; optional time range and limit.
 - `GET /sessions/{id}/frames/{frame_id}`: metadata. `/image` returns processed JPEG; `?original=true` returns sanitized pre-enhancement JPEG. Both variants have detected faces blurred before storage and require authentication.
 - `DELETE /sessions/{id}/frames/{frame_id}`: metadata deletion and object deletion with retry on storage outage.
+
+Mobile Read Text uploads use `force=true` with the optional multipart field `ocr_feedback=true`. The frame’s existing `processing_warnings` list can describe a partial reading, plausible small text or cropping, weak image quality, or an OCR failure. Readable text remains in `ocr_text`. Live streaming uses its existing frame selection. See [Adaptive Feedback and Read Text](adaptive-feedback.md).
 
 Do not form public S3 URLs. Images are served through the authenticated API. Input EXIF metadata is removed and originals are resized to the configured limit. Expired records are immediately excluded from reads, even before cleanup runs.
 

@@ -66,6 +66,9 @@ MESSAGES = {
     "dark": ("The image is too dark to verify {target}. Try showing it in better light.",
              "L’image est trop sombre pour identifier {target}. Essayez avec plus de lumière.",
              "الصورة مظلمة جداً للتحقق من {target}. جرّب إضاءة أقوى."),
+    "blur": ("I can’t verify {target} clearly. Hold the camera steady and let it focus.",
+             "Je ne peux pas identifier {target} clairement. Tenez la caméra immobile et laissez-la faire la mise au point.",
+             "لا أستطيع التحقق من {target} بوضوح. ثبّت الكاميرا وانتظر ضبط التركيز."),
     "multiple": ("I see several possible matches for {target}.",
                  "Je vois plusieurs objets pouvant correspondre à {target}.",
                  "أرى عدة أجسام قد تطابق {target}."),
@@ -375,6 +378,7 @@ def cloud_candidate(session_id, state, manager):
 
 async def check_cloud(session_id, state, manager, candidate):
     from app.services.frames.processing import prepare_image
+    from app.services.frames.selection import reading_quality
     from app.services.sessions import get_session
 
     search, content, captured = candidate
@@ -399,7 +403,7 @@ async def check_cloud(session_id, state, manager, candidate):
         quality = prepared.quality
         if quality and quality.brightness < 38 and quality.shadow_fraction >= .85:
             return None, "dark"
-        return prepared.processed, None
+        return prepared.processed, "blur" if reading_quality(prepared) == "too_blurry" else None
 
     try:
         # Bound the whole cloud check from capture, including privacy processing.
@@ -420,7 +424,7 @@ async def check_cloud(session_id, state, manager, candidate):
     if now() >= expiry:
         search.update("unavailable")
     elif result is None or blocked_text(result.answer):
-        search.quality_hint = hint
+        search.quality_hint = "dark" if hint == "dark" else None
         search.confirm("uncertain", None, None, expiry)
     elif result.object_status == "ambiguous":
         search.ambiguous = True
@@ -433,6 +437,7 @@ async def check_cloud(session_id, state, manager, candidate):
         h, v = result.object_horizontal, result.object_vertical
         search.confirm("centered" if (h, v) == ("center", "middle") else "visible", h, v, expiry)
     else:
+        search.quality_hint = hint
         search.confirm("uncertain", None, None, expiry)
     search.sample = captured
     events.publish(session_id, event(search))

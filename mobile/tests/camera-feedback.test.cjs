@@ -77,3 +77,42 @@ test('uncertainty alone receives neutral guidance and certain answers receive no
   assert.equal(feedback(true, 'No nearby place found.', [], false), null);
   assert.match(feedback(true, 'I could not get a fresh frame.', ['current_view_timeout']), /fresh view/);
 });
+
+test('structured feedback wins over answer text and respects the active task', () => {
+  const { answerFeedback } = moduleExports;
+  const answer = { uncertain: true, question: 'Where is the laptop?', answer: "The ground isn't visible.",
+    evidence_frame_ids: ['view'], processing_warnings: ['too_blurry'], language: 'en' };
+  assert.match(answerFeedback(answer), /hold the camera steady/i);
+  assert.doesNotMatch(answerFeedback({ ...answer, processing_warnings: [] }), /tilt/);
+  assert.equal(answerFeedback({ ...answer, uncertain: false }), null);
+  assert.equal(answerFeedback({ ...answer, processing_warnings: ['historical_evidence', 'too_dark'] }), null);
+  assert.equal(answerFeedback({ ...answer, question: 'What was on the sign yesterday?', processing_warnings: ['historical_evidence', 'ocr_unreadable'] }), null);
+  assert.match(answerFeedback({ ...answer, question: 'Read the sign.', answer: 'It might say "too dark".', processing_warnings: [] }), /keep the text in view/i);
+  assert.match(answerFeedback({ ...answer, evidence_frame_ids: [], processing_warnings: ['current_view_unavailable'] }), /fresh view/);
+});
+
+test('OCR guidance describes actual limitations in all three languages', () => {
+  const { readingFeedback } = moduleExports;
+  for (const [lang, dark, blur, crop, timeout] of [
+    ['en', /enough light/, /hold the camera steady/i, /may be outside/, /timed out/i],
+    ['fr', /lumière/, /caméra immobile/, /peut-être hors/, /délai/i],
+    ['ar', /الإضاءة/, /ثبّت الكاميرا/, /قد يكون/, /انتهت مهلة/],
+  ]) {
+    assert.match(readingFeedback('', ['ocr_unreadable', 'too_dark'], lang).tip, dark);
+    assert.match(readingFeedback('', ['ocr_unreadable', 'too_blurry'], lang).tip, blur);
+    assert.match(readingFeedback('EXIT', ['ocr_partial', 'ocr_possible_crop'], lang).tip, crop);
+    assert.match(readingFeedback('', ['ocr_timeout', 'too_blurry'], lang).status, timeout);
+    assert.equal(readingFeedback('Text reads "too dark"', ['too_dark'], lang).tip, null);
+    assert.notEqual(readingFeedback('', ['ocr_unavailable'], lang).status, readingFeedback('', [], lang).status);
+  }
+});
+
+test('camera state confirms recovery only after a previous connected outage', () => {
+  const connection = new moduleExports.CameraConnectionFeedback();
+  assert.equal(connection.confirm(false), null);
+  assert.equal(connection.confirm(true), null);
+  assert.equal(connection.confirm(false), 'unavailable');
+  assert.equal(connection.confirm(false), null);
+  assert.equal(connection.confirm(true), 'recovered');
+  assert.equal(connection.confirm(true), null);
+});

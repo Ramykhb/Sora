@@ -229,6 +229,7 @@ async def answer_overview(session_id, request, language, *, walking=False, findi
         timestamp = timestamp.replace(tzinfo=timezone.utc)
     if (walking or finding) and (now() - timestamp).total_seconds() > settings.detection_max_age_seconds:
         return STALE[language], True, [], warnings
+    warnings = [*warnings, *(code for code in frame.processing_warnings if code in ("too_dark", "too_blurry"))]
     if finding:
         from app.services.ai.object_finder import detection_answer
 

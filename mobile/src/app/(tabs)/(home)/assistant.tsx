@@ -13,6 +13,8 @@ import { ApiError, type Answer, type CaptureSession, type Frame, type Language, 
 import { connectLive } from '@/lib/live';
 import { guidedSearchAction } from '@/lib/voice-commands';
 import { useGuidedSearch } from '@/hooks/use-guided-search';
+import { useConnectionFeedback, useTaskFeedback } from '@/hooks/use-camera-feedback';
+import { answerFeedback } from '@/lib/camera-feedback';
 import { GuidedSearchCard } from '@/components/guided-search-card';
 import { AuthScreen } from '@/components/auth-screen';
 import { Action, Field, useUI } from '@/components/controls';
@@ -49,9 +51,18 @@ function Assistant() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [connection, setConnection] = useState('');
+  const [cameraReady, setCameraReady] = useState(false);
+  const [feedbackAnswer, setFeedbackAnswer] = useState<Answer | null>(null);
   const { search, send: searchCommand, connection: searchConnection, camera: searchCamera, onEvent: searchEvent } = useGuidedSearch(
     active && focused && foreground && session?.status === 'active' ? session.id : undefined, language,
   );
+  const mediaConnection = useCallback((ready: boolean) => { setCameraReady(ready); searchCamera(ready); }, [searchCamera]);
+  const connectionTip = useConnectionFeedback(
+    appPreferences.guidance && active && focused && foreground && !search && session?.status === 'active' ? session.id : undefined,
+    cameraReady, language,
+  );
+  const newAnswer = appPreferences.guidance && focused && foreground && !busy && feedbackAnswer?.session_id === session?.id ? feedbackAnswer : null;
+  useTaskFeedback(newAnswer?.id, newAnswer ? answerFeedback(newAnswer) : null, newAnswer?.language || language);
   const voice = useVoiceCommands();
   const voicePending = useRef(false);
   const closingStream = useRef(false);
@@ -59,7 +70,7 @@ function Assistant() {
   const selectedId = useRef<string | null>(null);
   const select = useCallback((value: CaptureSession | null) => {
     selectedId.current = value?.id || null;
-    setActive(false); setAnswers([]); setFrame(null); setObservation(null); setSession(value);
+    setActive(false); setAnswers([]); setFrame(null); setObservation(null); setFeedbackAnswer(null); setSession(value);
     if (value) { setAlerts(value.alerts_enabled); }
     void speech.stop();
   }, []);
@@ -78,9 +89,9 @@ function Assistant() {
   const listSessions = useCallback(() => {
     void api.request<CaptureSession[]>('/sessions?limit=50').then(setSessions).catch(fail);
   }, [api, fail]);
-  useFocusEffect(useCallback(() => { setFocused(true); listSessions(); return () => { setFocused(false); void speech.stop(); }; }, [listSessions]));
+  useFocusEffect(useCallback(() => { setFocused(true); listSessions(); return () => { setFocused(false); setFeedbackAnswer(null); void speech.stop(); }; }, [listSessions]));
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', value => { setForeground(value === 'active'); if (value !== 'active') void speech.stop(); });
+    const subscription = AppState.addEventListener('change', value => { setForeground(value === 'active'); if (value !== 'active') { setFeedbackAnswer(null); void speech.stop(); } });
     return () => subscription.remove();
   }, []);
   useEffect(() => {
@@ -92,6 +103,7 @@ function Assistant() {
     if (answer.session_id !== selectedId.current) return;
     setAnswers(previous => [answer, ...previous.filter(value => value.id !== answer.id)]);
     speech.rememberAnswer(answer.answer, answer.language);
+    if (readAloud || voicePending.current) setFeedbackAnswer(answer);
     if (readAloud && !voicePending.current && speak && !spoken.current.has(answer.id)) {
       spoken.current.add(answer.id); void speech.answer(answer.answer, answer.language);
     }
@@ -157,6 +169,7 @@ function Assistant() {
   }
   async function ask() {
     if (!session || !question.trim()) return;
+    setFeedbackAnswer(null);
     if (await commandSearch(question)) { setQuestion(''); return; }
     const answer = await api.request<Answer>(`/sessions/${session.id}/questions`, 'POST', { question, scope, language, location: await questionLocation(question) });
     receiveAnswer(answer, true); setQuestion('');
@@ -166,6 +179,7 @@ function Assistant() {
     if (scope === 'recent' && !active) throw new Error('Your stream is paused. Say Hey Sora, resume stream first.');
     if (busy) throw new Error('Please wait for the current request to finish, then ask again.');
     voicePending.current = true; setBusy(true); setError('');
+    setFeedbackAnswer(null);
     try {
       const answer = await api.request<Answer>(`/sessions/${session.id}/questions`, 'POST', { question, scope, language, location: await questionLocation(question) });
       spoken.current.add(answer.id);
@@ -230,7 +244,8 @@ function Assistant() {
       {sessions.map(item => <Action key={item.id} title={`${new Date(item.created_at).toLocaleString()} · ${item.status}`} onPress={() => select(item)} />)}
     </View> : <>
       <Text style={ui.copy}>Session · {session.status} · expires {new Date(session.expires_at).toLocaleString()} · {connection}</Text>
-      {session.status === 'active' && <><LiveCamera key={`${session.id}-${foreground}-${focused}-${active}`} sessionId={session.id} active={active && foreground && focused} onConnectionChange={searchCamera} />{active && foreground && focused && <StreamStatus sessionId={session.id} onUnavailable={fail} />}<Action title={active ? 'Pause assistance' : 'Resume assistance'} onPress={() => setActive(v => !v)} /></>}
+      {session.status === 'active' && <><LiveCamera key={`${session.id}-${foreground}-${focused}-${active}`} sessionId={session.id} active={active && foreground && focused} onConnectionChange={mediaConnection} />{active && foreground && focused && <StreamStatus sessionId={session.id} onUnavailable={fail} />}<Action title={active ? 'Pause assistance' : 'Resume assistance'} onPress={() => setActive(v => !v)} /></>}
+      {connectionTip && <Label accessibilityLiveRegion={speak ? 'none' : 'polite'}>{connectionTip}</Label>}
       {search && <GuidedSearchCard search={search} onCommand={command => void run(async () => {
         const reply = await searchCommand(command);
         if (reply.message !== reply.search?.message) setNotice(reply.message);

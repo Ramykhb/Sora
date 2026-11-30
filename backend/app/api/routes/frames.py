@@ -24,6 +24,7 @@ async def upload(
     image: UploadFile = File(...),
     force: bool = Form(False),
     captured_at: datetime | None = Form(None),
+    ocr_feedback: bool = Form(False),
 ):
     await get_session(session_id, active=True)
     data = await read_upload(image)
@@ -33,6 +34,7 @@ async def upload(
         filename=image.filename or "upload.jpg",
         force=force,
         captured_at=captured_at,
+        ocr_feedback=ocr_feedback,
     )
 
 

@@ -189,10 +189,10 @@ def warmup_detector():
             )
 
 
-def read_text(prepared: PreparedImage, languages: str | None = None) -> tuple[str, float]:
+def read_text(prepared: PreparedImage, languages: str | None = None, *, feedback=False) -> tuple[str, float]:
     from app.services.frames.ocr import recognize_text
 
-    return recognize_text(prepared.image, languages)
+    return recognize_text(prepared.image, languages, feedback=True) if feedback else recognize_text(prepared.image, languages)
 
 
 def detect_objects(image: np.ndarray) -> list[dict]:
@@ -233,8 +233,13 @@ def detect_live(content: bytes) -> tuple[int, int, list[dict]]:
     return width, height, detect_objects(image)
 
 
-def analyze_image(prepared: PreparedImage, languages: str | None = None) -> Analysis:
+def analyze_image(prepared: PreparedImage, languages: str | None = None, *, feedback=False) -> Analysis:
     objects = detect_objects(prepared.image)
-    result = read_text(prepared, languages)
+    try:
+        result = read_text(prepared, languages, feedback=True) if feedback else read_text(prepared, languages)
+    except BackendError as exc:
+        if not feedback or not exc.code.startswith("ocr_"):
+            raise
+        return Analysis("", 0, objects, [exc.code])
     text, confidence = result
     return Analysis(text, confidence, objects, list(getattr(result, "warnings", ())))

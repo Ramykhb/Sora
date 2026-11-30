@@ -6,6 +6,8 @@ Use the live session’s **Sora Watch** switch to enable visual monitoring separ
 
 With live assistance running, say **“Help me find my laptop”**, **“What are you looking for?”**, or **“Stop searching.”** The camera and assistant show the active target, its confirmed position in the camera view, and the search deadline. The Assistant also accepts typed commands and commands recorded with its microphone button. See [Guided Search](../backend/docs/guided-search.md) for French and Lebanese Arabic commands and camera limits.
 
+In **Read Text**, capture or upload an image, then use **Read Aloud** to hear the text Sora extracted. Partial text stays available. With camera guidance enabled, Sora can suggest a more readable capture and announce a stable live-camera disconnect or recovery. See [Adaptive Feedback](../backend/docs/adaptive-feedback.md) for supported feedback and capture limits.
+
 ## Installable apps
 
 The native app publishes continuous camera video using WebRTC on Android and iOS. Install a build containing the native WebRTC module; Expo Go cannot publish this stream.

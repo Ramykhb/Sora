@@ -8,7 +8,8 @@ import { usePreferences } from '@/providers/preferences';
 import { speech } from '@/lib/speech';
 import { connectLive } from '@/lib/live';
 import type { Answer, CaptureSession, Frame, Language } from '@/lib/api';
-import { cameraFeedback } from '@/lib/camera-feedback';
+import { cameraFeedback, readingFeedback, technicalWarnings } from '@/lib/camera-feedback';
+import { useTaskFeedback } from '@/hooks/use-camera-feedback';
 import { AuthScreen } from './auth-screen';
 import { ScreenIntro } from './brand';
 import { Card, Icon, Label, Page, Tap } from './sora-ui';
@@ -69,10 +70,15 @@ function Result({ text }: { text: boolean }) {
     }
     void load(); return () => { cancelled = true; clearTimeout(timer); };
   }, [api, sessionId, frameId, answerId, attempt, focused, text]);
-  const processing = frame && !answer && ['pending', 'processing'].includes(frame.enrichment_status || '');
+  const processing = !text && frame && !answer && ['pending', 'processing'].includes(frame.enrichment_status || '');
   const content = text ? frame?.ocr_text : answer || frame?.caption;
-  const resultCopy = content || (error && !frame ? 'Refresh or capture another image to continue.' : processing ? 'Your image is being analyzed.' : frame ? text ? 'No readable text detected. Try a closer, well-lit image.' : 'No scene description available. Try describing again.' : 'Loading your result…');
-  const viewTip = !text && frame ? cameraFeedback(uncertain || frame.processing_warnings.includes('scene_uncertain'), content || '', [...warnings, ...frame.processing_warnings], true, language) : null;
+  const reading = text && frame ? readingFeedback(frame.ocr_text.trim(), frame.processing_warnings, language) : null;
+  const resultCopy = content?.trim() ? content : reading?.status || (error && !frame ? 'Refresh or capture another image to continue.' : processing ? 'Your image is being analyzed.' : frame ? 'No scene description available. Try describing again.' : 'Loading your result…');
+  const sceneTip = !text && frame && !warnings.includes('task_handles_feedback')
+    ? cameraFeedback(uncertain || (!answer && frame.processing_warnings.includes('scene_uncertain')), content || '', [...warnings, ...frame.processing_warnings], true, language, 'scene') : null;
+  const viewTip = preferences.guidance ? reading?.tip ?? sceneTip : null;
+  const feedback = reading && (!content?.trim() || frame?.processing_warnings.includes('ocr_partial'))
+    ? [reading.status, viewTip].filter(Boolean).join('. ') : viewTip;
   const spokenContent = content;
   useEffect(() => {
     if (!spokenContent || !focused) return;
@@ -80,6 +86,7 @@ function Result({ text }: { text: boolean }) {
     if (!preferences.speak || spoken.current === spokenContent) return;
     spoken.current = spokenContent; void speech.answer(spokenContent, language);
   }, [spokenContent, preferences.speak, focused, language]);
+  useTaskFeedback(focused && !busy && frameId === frame?.id ? frameId : undefined, feedback, language);
   useHandsFreeQuestions(async question => {
     if (!sessionId || !frame) throw new Error('Please wait for this image to load, then ask again.');
     if (busy) throw new Error('Please wait for the current description to finish, then ask again.');
@@ -88,7 +95,7 @@ function Result({ text }: { text: boolean }) {
       const reply = await api.request<Answer>(`/sessions/${sessionId}/questions`, 'POST', { question, scope: 'memory', since: frame.captured_at, until: frame.captured_at, language: preferences.language });
       // The global voice listener reads this reply once, even with automatic speech enabled.
       spoken.current = reply.answer;
-      setLanguage(reply.language); setAnswer(reply.answer); setUncertain(reply.uncertain); setWarnings(reply.processing_warnings);
+      setLanguage(reply.language); setAnswer(reply.answer); setUncertain(reply.uncertain); setWarnings([...reply.processing_warnings, 'task_handles_feedback']);
       return reply;
     } finally { setBusy(false); }
   }, `${sessionId}:${frameId}:${preferences.language}`);
@@ -113,17 +120,16 @@ function Result({ text }: { text: boolean }) {
     {!sessionId || !frameId ? <Card><Label>No captured image selected.</Label><Tap label="Open camera" onPress={retake}><Label>Open camera →</Label></Tap></Card> : <>
       <ScreenIntro eyebrow={text ? 'Text to speech' : 'Scene insight'} title={text ? 'Words, made clear.' : 'A closer look.'} subtitle={frame ? new Date(frame.captured_at).toLocaleString() : 'Your captured moment'} />
       <View style={{ height: 226, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.elevated, borderWidth: 1, borderColor: colors.border, boxShadow: colors.cardShadow, marginTop: 2 }}>
-        {frame && headers ? <Image source={{ uri: api.url(`/sessions/${sessionId}/frames/${frameId}/image`), headers }} style={{ flex: 1 }} contentFit="cover" cachePolicy="none" accessibilityLabel={frame.caption || 'Captured image'} onError={() => setError('Image unavailable. Refresh to renew access.')} /> : error ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}><Icon name="image-outline" /><Label muted>Image unavailable</Label></View> : <ActivityIndicator style={{ flex: 1 }} color={colors.primary} accessibilityLabel="Loading captured image" />}
+        {frame && headers ? <Image source={{ uri: api.url(`/sessions/${sessionId}/frames/${frameId}/image`), headers }} style={{ flex: 1 }} contentFit={text ? 'contain' : 'cover'} cachePolicy="none" accessibilityLabel={frame.caption || 'Captured image'} onError={() => setError('Image unavailable. Refresh to renew access.')} /> : error ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}><Icon name="image-outline" /><Label muted>Image unavailable</Label></View> : <ActivityIndicator style={{ flex: 1 }} color={colors.primary} accessibilityLabel="Loading captured image" />}
       </View>
-      <Card style={{ gap: 12 }}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}><Icon name={text ? 'scan-outline' : 'sparkles'} size={22} /><Label bold size={13}>{!frame ? error ? 'Result unavailable' : 'Loading image…' : processing ? 'Processing image…' : text ? frame.ocr_text ? 'Text Detected' : 'No Text Detected' : 'Scene Detected'}</Label></View>
+      <Card style={{ gap: 12 }}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}><Icon name={text ? 'scan-outline' : 'sparkles'} size={22} /><Label bold size={13} accessibilityLiveRegion={preferences.speak && preferences.guidance ? 'none' : 'polite'}>{!frame ? error ? 'Result unavailable' : 'Loading image…' : processing ? 'Processing image…' : reading?.status || 'Scene Detected'}</Label></View>
         {processing && <ActivityIndicator color={colors.primary} accessibilityLabel="AI processing" />}
-        {text ? <View style={{ borderRadius: 14, padding: 16, backgroundColor: colors.elevated }}><ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false} style={{ maxHeight: 260 }}><Label bold size={20} selectable style={{ textAlign: 'center' }}>{resultCopy}</Label></ScrollView></View> : <Label bold size={22} selectable>{resultCopy}</Label>}
+        {text ? !!content?.trim() && <View style={{ borderRadius: 14, padding: 16, backgroundColor: colors.elevated }}><ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false} style={{ maxHeight: 260 }}><Label bold size={20} selectable style={{ textAlign: 'center' }}>{resultCopy}</Label></ScrollView></View> : <Label bold size={22} selectable>{resultCopy}</Label>}
       </Card>
-      {viewTip && <Card tone="accent" style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}><Icon name="camera-outline" size={20} /><Label accessibilityLiveRegion="polite" size={13} style={{ flex: 1 }}>{viewTip}</Label></Card>}
+      {viewTip && <Card tone="accent" style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}><Icon name="camera-outline" size={20} /><Label accessibilityLiveRegion={preferences.speak ? 'none' : 'polite'} size={13} style={{ flex: 1 }}>{viewTip}</Label></Card>}
       {!!content && <Tap label={playing ? 'Stop audio' : text ? 'Read Aloud' : 'Play Description'} onPress={() => void play()}><Card tone="accent" style={{ flexDirection: 'row', alignItems: 'center', padding: 12, gap: 14 }}><View style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: colors.primary, boxShadow: colors.primaryShadow, alignItems: 'center', justifyContent: 'center' }}><Icon name={playing ? 'stop' : 'play'} color={colors.onPrimary} size={23} /></View><Label bold size={13} style={{ flex: 1 }}>{playing ? 'Stop audio' : text ? 'Read Aloud' : 'Play Description'}</Label><Icon name="volume-high-outline" size={19} color={colors.muted} /></Card></Tap>}
       {!!error && <Card><Label accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Label><Tap label="Refresh result" onPress={() => setAttempt(v => v + 1)}><Label bold>Refresh →</Label></Tap></Card>}
-      {frame?.processing_warnings.map(warning => <Label key={warning} accessibilityRole="alert" style={{ color: colors.danger }}>{warning}</Label>)}
-      {warnings.filter(warning => !frame?.processing_warnings.includes(warning)).map(warning => <Label key={warning} accessibilityRole="alert" style={{ color: colors.danger }}>{warning}</Label>)}
+      {technicalWarnings([...new Set([...(frame?.processing_warnings || []), ...warnings])]).map(warning => <Label key={warning} accessibilityRole="alert" style={{ color: colors.danger }}>{warning}</Label>)}
       <View style={{ flexDirection: 'row', gap: 16 }}><Tap label={text ? 'Scan Another Text' : 'Retake'} onPress={retake} style={{ flex: 1 }}><Card tone="quiet" style={{ minHeight: text ? 80 : 112, alignItems: 'center', justifyContent: 'center', ...(text ? { flexDirection: 'row' } : {}) }}><Icon name={text ? 'scan-outline' : 'camera-outline'} color={text ? colors.primary : colors.text} size={29} /><Label bold size={14}>{text ? 'Scan Another Text' : 'Retake'}</Label></Card></Tap>{!text && <Tap label="Describe Again" disabled={busy || !frame} onPress={() => void describe()} style={{ flex: 1 }}><Card tone="quiet" style={{ minHeight: 112, alignItems: 'center', justifyContent: 'center' }}><Icon name="sync-outline" size={29} /><Label bold size={14} style={{ textAlign: 'center' }}>{busy ? 'Describing…' : 'Describe\nAgain'}</Label></Card></Tap>}</View>
     </>}
   </Page>;

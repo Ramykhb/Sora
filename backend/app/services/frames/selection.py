@@ -16,3 +16,17 @@ def rejection_reason(image: PreparedImage, previous_hash: str | None, force: boo
     ):
         return "duplicate"
     return None
+
+
+def reading_quality(image: PreparedImage):
+    """Current OCR quality problem, using measurements already made before enhancement."""
+    quality = image.quality
+    if quality is None:
+        return None
+    if quality.brightness < 48 and quality.shadow_fraction >= .65:
+        return "too_dark"
+    if quality.sharpness < max(30, settings.min_sharpness) and quality.contrast >= 16:
+        return "too_blurry"
+    if quality.contrast < 14 and quality.brightness >= 48 and quality.highlight_fraction < .8:
+        return "ocr_low_contrast"
+    return None

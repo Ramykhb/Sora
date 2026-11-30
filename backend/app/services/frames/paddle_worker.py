@@ -11,6 +11,11 @@ import unicodedata
 import cv2
 import numpy as np
 
+if __package__:  # Imported by the backend tests, or run directly in the isolated worker.
+    from .ocr_result import text_geometry
+else:
+    from ocr_result import text_geometry
+
 MODELS = {"english": "en_PP-OCRv5_mobile_rec", "latin": "latin_PP-OCRv5_mobile_rec",
           "arabic": "arabic_PP-OCRv5_mobile_rec"}
 
@@ -89,7 +94,7 @@ class PaddleEngine:
         for recognizer in self.recognizers.values():
             next(iter(recognizer.predict(line)))
 
-    def recognize(self, image, languages, budget_seconds=None):
+    def recognize(self, image, languages, budget_seconds=None, *, feedback=False):
         deadline = monotonic() + budget_seconds if budget_seconds is not None else float("inf")
         selected = recognition_languages(languages)
         detection = next(iter(self.detector.predict(image)))
@@ -100,7 +105,7 @@ class PaddleEngine:
                           reverse=True)[:self.max_regions]
         partial = len(detected) > len(polygons)
         if not polygons:
-            return "", 0.0, False
+            return ("", 0.0, False, ["ocr_no_text"]) if feedback else ("", 0.0, False)
         crops = [crop_text(image, polygon) for polygon in polygons]
         best = [None] * len(crops)
         estimated_batch_seconds = 0.1
@@ -108,7 +113,7 @@ class PaddleEngine:
             for language in selected:
                 if deadline - monotonic() < estimated_batch_seconds:
                     text, confidence = combine_regions([region for region in best if region is not None])
-                    return text, confidence, True
+                    return self.result(text, confidence, True, best, polygons, image, feedback)
                 started = monotonic()
                 for index, result in enumerate(self.recognizers[language].predict(crops[offset:offset + 2], batch_size=2), offset):
                     text = "".join(char for char in result["rec_text"].strip()
@@ -120,7 +125,25 @@ class PaddleEngine:
                         best[index] = (np.asarray(polygons[index]), text, score)
                 estimated_batch_seconds = max(estimated_batch_seconds, (monotonic() - started) * 1.5)
         text, confidence = combine_regions([region for region in best if region is not None])
-        return text, confidence, partial
+        return self.result(text, confidence, partial, best, polygons, image, feedback)
+
+    @staticmethod
+    def result(text, confidence, partial, best, polygons, image, feedback):
+        if not feedback:
+            return text, confidence, partial
+        accepted = [region[0] for region in best if region is not None]
+        boxes = []
+        for polygon in accepted or polygons:
+            points = np.asarray(polygon)
+            x1, y1 = points.min(axis=0)
+            x2, y2 = points.max(axis=0)
+            boxes.append((x1, y1, x2, y2))
+        warnings = text_geometry(boxes, image.shape[1], image.shape[0])
+        if not text:
+            warnings.insert(0, "ocr_unreadable")
+        elif len(polygons) - len(accepted) >= 2 and len(accepted) * 2 <= len(polygons):
+            warnings.insert(0, "ocr_partial")
+        return text, confidence, partial, warnings
 
 
 def serve(engine):
@@ -134,8 +157,12 @@ def serve(engine):
             if image is None:
                 raise ValueError("Invalid OCR image")
             with redirect_stdout(sys.stderr):
-                text, confidence, partial = engine.recognize(image, message["languages"], message.get("timeout_seconds"))
+                result = engine.recognize(image, message["languages"], message.get("timeout_seconds"),
+                                          feedback=message.get("feedback") is True)
+                text, confidence, partial = result[:3]
             response = {"id": message["id"], "text": text, "confidence": confidence, "partial": partial}
+            if len(result) == 4:
+                response["warnings"] = result[3]
         except Exception:
             response = {"id": message.get("id"), "error": "ocr_failed"}
         print(json.dumps(response, ensure_ascii=False), flush=True)

@@ -23,14 +23,17 @@ type QuestionTarget = { ask: QuestionHandler; contextKey?: string };
 type StreamHandler = (command: StreamCommand) => Promise<string>;
 type StreamTarget = { control: StreamHandler; isPaused: () => boolean };
 type SearchHandler = (phrase: string) => Promise<GuidedCommandResult>;
+type FeedbackCue = { key: string; message: string; language: GuidedSearch['language']; expires: number; started: boolean };
 const Context = createContext<{
   status: string; retry: () => void; setQuestionListening: (enabled: boolean) => void;
   registerStream: (control: StreamHandler, isPaused?: () => boolean) => () => void; refreshStreamState: () => void;
   registerQuestions: (ask: QuestionHandler, contextKey?: string) => () => void;
   registerSearch: (handle: SearchHandler) => () => void; offerSearch: (value: GuidedSearch | null) => void;
+  offerFeedback: (task: string, message: string, language: GuidedSearch['language']) => () => void;
 }>({
   status: '', retry: () => {}, setQuestionListening: () => {}, registerStream: () => () => {},
   refreshStreamState: () => {}, registerQuestions: () => () => {}, registerSearch: () => () => {}, offerSearch: () => {},
+  offerFeedback: () => () => {},
 });
 // Nudges the phone's speech service toward commands in all three supported languages.
 const COMMAND_PHRASES = [
@@ -87,7 +90,17 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
   const questionTarget = useRef<QuestionTarget | null>(null);
   const searchTarget = useRef<SearchHandler | null>(null);
   const searchCue = useRef(new GuidedDelivery());
+  const feedbackCue = useRef<FeedbackCue | null>(null);
+  const lastFeedback = useRef('');
   const wakeSearch = useRef<() => void>(() => {});
+  const offerFeedback = useCallback((task: string, message: string, language: GuidedSearch['language']) => {
+    const key = task + ':' + language + ':' + message;
+    if (lastFeedback.current === key) return () => {};
+    const cue = { key, message, language, expires: Date.now() + 12000, started: false };
+    feedbackCue.current = cue;
+    wakeSearch.current();
+    return () => { if (feedbackCue.current === cue) feedbackCue.current = null; };
+  }, []);
   const offerSearch = useCallback((value: GuidedSearch | null) => {
     searchCue.current.offer(value);
     wakeSearch.current();
@@ -192,6 +205,11 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
       const speak = messageState.current.speak && !speech.isMuted;
       if (!speak && !preferences.vibration) return;
       const cues = searchCue.current;
+      const feedback = feedbackCue.current;
+      const feedbackValid = () => !!feedback && feedbackCue.current === feedback
+        && Date.now() < feedback.expires && AppState.currentState === 'active'
+        && api.tokens?.user.id === userId && api.baseUrl === serverUrl;
+      const feedbackPending = () => preferences.guidance && speak && feedbackValid() && !feedback?.started;
       if (audioIdle() && quiet() && !flow.active) {
         const cue = cues.take(Date.now(), speak, preferences.vibration);
         if (cue?.haptic === 'acquired') void Haptics.selectionAsync().catch(() => {});
@@ -201,15 +219,23 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
             && api.tokens?.user.id === userId && api.baseUrl === serverUrl
             && !flow.active && !utterance.current && !sendingSOS.current && !voiceAudioGate.paused,
         }).catch(() => {});
+        else if (feedback && feedbackPending() && !cues.pending(Date.now())) {
+          feedback.started = true;
+          lastFeedback.current = feedback.key;
+          void speech.say(feedback.message, speechLanguage(feedback.language), {
+            stillRelevant: () => feedbackValid() && !flow.active && !utterance.current
+              && !sendingSOS.current && !voiceAudioGate.paused,
+          }).catch(() => {});
+        }
       }
-      if (cues.pending(Date.now())) timer = setTimeout(deliver, 240);
+      if (cues.pending(Date.now()) || feedbackPending()) timer = setTimeout(deliver, 240);
     };
     wakeSearch.current = () => {
       if (timer === undefined) timer = setTimeout(deliver, 0);
     };
     wakeSearch.current();
     return () => { clearTimeout(timer); wakeSearch.current = () => {}; };
-  }, [api, audioIdle, flow, foreground, preferences.speak, preferences.vibration, quiet, ready, serverUrl, userId]);
+  }, [api, audioIdle, flow, foreground, preferences.guidance, preferences.speak, preferences.vibration, quiet, ready, serverUrl, userId]);
   const watchDelivery = useRef<{ owner?: string; server?: string; delivery: WatchDelivery } | null>(null);
   useEffect(() => {
     if (watchDelivery.current?.owner !== userId || watchDelivery.current?.server !== serverUrl) {
@@ -246,6 +272,8 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelQuestions();
       cues.offer(null);
+      feedbackCue.current = null;
+      lastFeedback.current = '';
       speech.clearHistory();
       // Speech stops first, then the previous account's conversation is dropped.
       void speech.stop().catch(() => {});
@@ -258,7 +286,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     const sub = AppState.addEventListener('change', state => {
       setForeground(state === 'active');
       // Leaving the app ends the conversation, discards any recording and sends nothing more.
-      if (state !== 'active') { flow.leave(); searchCue.current.offer(null); }
+      if (state !== 'active') { flow.leave(); searchCue.current.offer(null); feedbackCue.current = null; }
     });
     return () => sub.remove();
   }, [flow]);
@@ -553,7 +581,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     return () => { disposed = true; recognizerReady.current = false; utterance.current = false; clearTimeout(levelTimer); voiceLevel.setListening(false); voiceAudioGate.setRecognitionState('off'); clearTimeout(timer); clearTimeout(utteranceTimer); subscriptions.forEach(sub => sub.remove()); recognizer.abort(); };
   }, [api, ready, tokens, preferences.onboarded, preferences.voiceCommands, recognizer, foreground, paused, attempt, cancelQuestions, refreshStreamState, setQuestionListening, update, language, flow, audioIdle, userId, serverUrl]);
   const displayStatus = !ready || !tokens || !preferences.onboarded || !preferences.voiceCommands ? 'Voice commands are off.' : !recognizer ? Platform.OS === 'web' ? 'Voice commands are available in the mobile app.' : 'Install a new development build to enable Hey Sora voice commands.' : !foreground ? 'Voice listening pauses while SORA is in the background.' : paused ? 'Voice listening paused for audio.' : messageStatus ? messageStatus : commandsOnlyForStream ? 'Stream paused. Playback and Hey Sora commands are active.' : !preferences.handsFreeQuestions ? 'Playback and Hey Sora commands are active. Say “Hey Sora, start listening” for questions.' : thinking ? 'Thinking about your question…' : status;
-  return <Context.Provider value={{ status: displayStatus, registerQuestions, registerStream, refreshStreamState, setQuestionListening, registerSearch, offerSearch, retry: () => { blocked.current = false; setAttempt(value => value + 1); } }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ status: displayStatus, registerQuestions, registerStream, refreshStreamState, setQuestionListening, registerSearch, offerSearch, offerFeedback, retry: () => { blocked.current = false; setAttempt(value => value + 1); } }}>{children}</Context.Provider>;
 }
 export function useVoiceCommands() { return useContext(Context); }
 

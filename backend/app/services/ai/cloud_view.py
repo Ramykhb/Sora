@@ -78,6 +78,8 @@ async def answer_cloud_view(session_id, request, language, *, walking=False, fin
         if uncertain or (status == "visible" and "unknown" in (horizontal, vertical)):
             status = "uncertain"
         uncertain = uncertain or status != "visible"
+        if status == "not_visible":
+            warnings.append("target_not_visible")
         text = object_finder.cloud_prefix(
             status, horizontal, vertical, language, result.object_distance,
         ) + " " + text
@@ -117,4 +119,6 @@ async def answer_cloud_view(session_id, request, language, *, walking=False, fin
         text = prefix + " " + text
     evidence = [str(frame.id)]
     answer, uncertain = guard_answer(text, uncertain, language, evidence)
+    if uncertain:
+        warnings.extend(code for code in frame.processing_warnings if code in ("too_dark", "too_blurry"))
     return answer, uncertain, evidence, warnings

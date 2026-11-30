@@ -8,6 +8,7 @@ import pytesseract
 
 from app.core.config import settings
 from app.core.errors import BackendError
+from app.services.frames.ocr_result import OCRResult, text_geometry
 
 
 def transcription(data):
@@ -61,11 +62,33 @@ def without_rules(gray):
     return cv2.bitwise_not(cv2.subtract(ink, cv2.bitwise_or(horizontal, vertical)))
 
 
-def recognize_tesseract(image, languages=None):
+def _reading_warnings(data, width, height, text):
+    boxes = []
+    weak = 0
+    for i, word in enumerate(data["text"]):
+        confidence = float(data["conf"][i])
+        if sum(char.isalnum() for char in word) < 2 or confidence < 35:
+            continue
+        if confidence < settings.ocr_min_word_confidence:
+            weak += 1
+        if len(boxes) == 64:
+            break
+        x, y, w, h = (int(data[k][i]) for k in ("left", "top", "width", "height"))
+        if w > 0 and h > 0:
+            boxes.append((x, y, x + w, y + h))
+    if not text:
+        return ["ocr_unreadable", *text_geometry(boxes, width, height)] if boxes else ["ocr_no_text"]
+    return [*(["ocr_partial"] if weak >= 2 and weak * 2 >= len(boxes) else []),
+            *text_geometry(boxes, width, height)]
+
+
+def recognize_tesseract(image, languages=None, *, feedback=False):
     started = perf_counter()
     gray = ocr_image(image)
     budget = settings.ocr_timeout_seconds
     best = ("", 0.0, 0.0)
+    best_data = None
+    timed_out = False
     try:
         # Sparse layout is suited to signs/screens; automatic page layout also
         # handles uploaded documents. Compare whole passes instead of combining
@@ -73,6 +96,8 @@ def recognize_tesseract(image, languages=None):
         for candidate, mode in ((gray, 11), (gray, 3), (None, 11)):
             remaining = budget - (perf_counter() - started)
             if remaining < 0.1:
+                if feedback and not best[0]:
+                    raise BackendError("OCR timed out", 503, "ocr_timeout")
                 break
             if candidate is None:
                 # A high-quality result needs no destructive threshold fallback.
@@ -85,23 +110,35 @@ def recognize_tesseract(image, languages=None):
                     config=f"--oem 1 --psm {mode} -c user_defined_dpi=300",
                     output_type=pytesseract.Output.DICT, timeout=remaining,
                 )
-            except RuntimeError:
+            except RuntimeError as exc:
                 # An optional retry timing out must not discard a successful pass.
+                timed_out = "timeout" in str(exc).lower()
                 if best[0]:
                     break
+                if timed_out:
+                    raise BackendError("OCR timed out", 503, "ocr_timeout") from exc
                 raise
             result = transcription(data)
-            if result[2] > best[2]:
+            if result[2] > best[2] or (feedback and best_data is None):
                 best = result
+                if feedback:
+                    best_data = data
     except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, RuntimeError) as exc:
         raise BackendError("OCR failed; check Tesseract and installed language data", 503,
                            "ocr_unavailable") from exc
-    return best[0], best[1]
+    if not feedback:
+        return best[0], best[1]
+    warnings = _reading_warnings(best_data, gray.shape[1], gray.shape[0], best[0]) if best_data is not None else ["ocr_no_text"]
+    if timed_out and "ocr_partial" not in warnings:
+        warnings.append("ocr_partial")
+    return OCRResult(best[0], best[1], warnings)
 
 
-def recognize_text(image, languages=None):
+def recognize_text(image, languages=None, *, feedback=False):
     if settings.ocr_engine == "tesseract":
-        return recognize_tesseract(image, languages)
+        return recognize_tesseract(image, languages, feedback=feedback)
     from app.services.frames.paddle_client import paddle_ocr
 
+    if feedback:
+        return paddle_ocr.recognize(image, languages or settings.ocr_languages, feedback=True)
     return paddle_ocr.recognize(image, languages or settings.ocr_languages)

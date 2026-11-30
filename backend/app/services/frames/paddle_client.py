@@ -98,7 +98,7 @@ class PaddleOCRClient:
                 raise BackendError("PaddleOCR unavailable; prepare its runtime and model files", 503,
                                    "ocr_unavailable") from exc
 
-    def recognize(self, image, languages):
+    def recognize(self, image, languages, *, feedback=False):
         queued_at = monotonic()
         if not self.lock.acquire(timeout=settings.ocr_timeout_seconds):
             raise BackendError("OCR is busy; try again", 503, "ocr_busy")
@@ -116,6 +116,8 @@ class PaddleOCRClient:
             message = {"id": request_id, "languages": languages,
                        "timeout_seconds": max(0.01, deadline - monotonic() - 0.3),
                        "image": base64.b64encode(encoded).decode("ascii")}
+            if feedback:
+                message["feedback"] = True
             # Only sanitized pixels from prepare_image reach this local worker.
             self._send(message, deadline)
             response = self._message(deadline)
@@ -125,8 +127,12 @@ class PaddleOCRClient:
                 raise BackendError("PaddleOCR failed to recognize the image", 503, "ocr_unavailable")
             if response.get("partial") and not response["text"]:
                 raise BackendError("OCR reached its time limit before text could be read", 503, "ocr_timeout")
-            return OCRResult(response["text"], float(response["confidence"]),
-                             ["ocr_partial"] if response.get("partial") else [])
+            warnings = ["ocr_partial"] if response.get("partial") else []
+            if feedback:
+                warnings.extend(code for code in response.get("warnings", ()) if code in (
+                    "ocr_no_text", "ocr_unreadable", "ocr_partial", "ocr_possible_crop", "ocr_text_small",
+                ))
+            return OCRResult(response["text"], float(response["confidence"]), dict.fromkeys(warnings))
         except BackendError:
             raise
         except TimeoutError as exc:
