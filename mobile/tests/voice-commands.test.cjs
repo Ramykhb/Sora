@@ -1021,7 +1021,7 @@ test('live camera shows cloud degradation and clears it on provider recovery', a
     { type: 'obstacle_error', code: 'gemini_unavailable' },
     { type: 'obstacle_status', code: null },
   ] });
-  assert.deepEqual(app.obstacleStatusUpdates, [true, false]);
+  assert.deepEqual(app.obstacleStatusUpdates, ['gemini_unavailable', null]);
   assert.equal(app.alerts.length, 0);
 });
 
@@ -1844,4 +1844,17 @@ test('while a reply is sent, a short status shows and is cleared afterwards', as
   assert.ok(app.statuses.lastIndexOf('') > app.statuses.lastIndexOf('Sending your message to Sam Haddad…'));
   assert.equal(app.spoken.at(-1), 'Your message was sent to Sam Haddad.');
   app.cleanup();
+});
+
+
+test('common English wake misrecognitions accept commands without loosening the action grammar', () => {
+  for (const wake of ['Hey Sara', 'Hey Sarah', 'Hey Sorra', 'Hey Saura', 'Hey Zora', 'Hey So Ra', 'Hi Sora', 'HeySora']) {
+    assert.equal(voiceCommand(`${wake} start stream`), 'start-stream');
+    assert.equal(voiceCommand(`${wake} stop listening`), 'stop-listening');
+    assert.equal(voiceCommand(`${wake} do not stop stream`), null);
+    assert.equal(voiceCommand(`${wake} stop stream tomorrow`), null);
+  }
+  for (const phrase of ['Hey Sarahson start stream', 'Sarah start stream', 'I heard hey sora start stream']) {
+    assert.equal(voiceCommand(phrase), null);
+  }
 });

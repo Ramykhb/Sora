@@ -171,7 +171,7 @@ export class SpeechController {
       if (generation !== this.generation) return;
       if (deadline <= Date.now()) { this.urgent = false; finish(); return; }
       const done = () => { if (generation === this.generation) this.urgent = false; finish(); };
-      await this.driver.speak(text, { language, urgent: true, ...(dynamicAlert ? { dynamicAlert: true } : {}), onDone: done, onStopped: done, onError: done });
+      await this.driver.speak(text, { language, urgent: true, stillRelevant: () => deadline > Date.now(), ...(dynamicAlert ? { dynamicAlert: true } : {}), onDone: done, onStopped: done, onError: done });
     } catch (error) { finish(); throw error; } finally { ended(); }
   }
 }

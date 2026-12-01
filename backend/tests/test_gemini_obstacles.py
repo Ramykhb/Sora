@@ -298,11 +298,11 @@ def test_slow_cloud_request_does_not_block_frame_storage_or_stop(client, monkeyp
     api.portal.call(exercise)
 
 
-def test_automatic_provider_error_does_not_retry_with_another_key(monkeypatch):
+def test_exhausted_keys_are_bounded_and_skipped_during_cooldown(monkeypatch):
     monkeypatch.setattr(settings, 'gemini_enabled', True)
     monkeypatch.setattr(settings, 'gemini_api_key', SecretStr('question-key'))
     monkeypatch.setattr(settings, 'gemini_api_key_2', SecretStr('obstacle-key'))
-    monkeypatch.setattr(gemini.secrets, 'choice', lambda keys: keys[1])
+    monkeypatch.setattr(gemini.secrets, 'choice', lambda keys: keys[-1])
     keys = []
 
     def handle(request):
@@ -315,8 +315,12 @@ def test_automatic_provider_error_does_not_retry_with_another_key(monkeypatch):
     ))
     with pytest.raises(BackendError) as error:
         asyncio.run(gemini.ask_obstacles(b'jpeg', 'en'))
-    assert error.value.code == 'gemini_unavailable'
-    assert keys == ['obstacle-key']
+    assert error.value.code == 'gemini_quota_exhausted'
+    assert keys == ['obstacle-key', 'question-key']
+    with pytest.raises(BackendError) as cooling:
+        asyncio.run(gemini.ask_obstacles(b'jpeg', 'en'))
+    assert cooling.value.code == 'gemini_quota_exhausted'
+    assert keys == ['obstacle-key', 'question-key']
 
 
 def test_cloud_mode_keeps_local_observations_without_duplicate_local_alerts(client, monkeypatch):
@@ -394,3 +398,55 @@ def test_cloud_failure_enables_local_alerts_and_recovery_stops_fallback(obstacle
                 await asyncio.gather(*tasks, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+def test_rate_limited_key_fails_over_then_recovers_after_cooldown(monkeypatch):
+    monkeypatch.setattr(settings, 'gemini_api_key', SecretStr('first'))
+    monkeypatch.setattr(settings, 'gemini_api_key_2', SecretStr('second'))
+    monkeypatch.setattr(gemini.secrets, 'choice', lambda keys: keys[0])
+    clock = [100.0]
+    monkeypatch.setattr(gemini, 'monotonic', lambda: clock[0])
+    requests = []
+
+    def handle(request):
+        key = request.headers['x-goog-api-key']
+        requests.append(key)
+        if key == 'first' and clock[0] == 100:
+            return httpx.Response(429, headers={'Retry-After': '120'})
+        return httpx.Response(200, json={'candidates': [{'finishReason': 'STOP', 'content': {
+            'parts': [{'text': json.dumps({'answer': 'A chair blocks the passage.', 'uncertain': False,
+                                         'visible_path': 'blocked', 'visible_path_distance': 'unknown'})}],
+        }}]})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(gemini.httpx, 'AsyncClient', lambda **kwargs: original(
+        transport=httpx.MockTransport(handle), **kwargs,
+    ))
+    asyncio.run(gemini.ask_obstacles(b'jpeg', 'en'))
+    asyncio.run(gemini.ask_obstacles(b'jpeg', 'en'))
+    clock[0] = 221
+    asyncio.run(gemini.ask_obstacles(b'jpeg', 'en'))
+    assert requests == ['first', 'second', 'second', 'first']
+
+
+def test_key_failover_shares_one_total_timeout(monkeypatch):
+    monkeypatch.setattr(settings, 'gemini_api_key', SecretStr('first'))
+    monkeypatch.setattr(settings, 'gemini_api_key_2', SecretStr('second'))
+    monkeypatch.setattr(settings, 'gemini_http_timeout_seconds', .03)
+    monkeypatch.setattr(gemini.secrets, 'choice', lambda keys: keys[0])
+    requests = []
+
+    async def handle(request):
+        requests.append(request.headers['x-goog-api-key'])
+        if len(requests) == 1:
+            return httpx.Response(429)
+        await asyncio.Event().wait()
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(gemini.httpx, 'AsyncClient', lambda **kwargs: original(
+        transport=httpx.MockTransport(handle), **kwargs,
+    ))
+    with pytest.raises(BackendError) as error:
+        asyncio.run(gemini.ask_obstacles(b'jpeg', 'en'))
+    assert error.value.code == 'gemini_timeout'
+    assert requests == ['first', 'second']

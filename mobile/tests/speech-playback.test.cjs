@@ -134,16 +134,23 @@ test('stopping during a cloud request prevents both remote and fallback playback
   assert.ok(stops >= 2);
 });
 
-test('Arabic stream warnings keep the female voice without making cloud requests', async () => {
-  const app = setup(undefined, { async speak() { throw new Error('Alerts must not wait on cloud synthesis'); } });
-  await app.speech.alert('urgent', 'يوجد جسم في وسط صورة الكاميرا. لا يمكنني تقييم المسار كاملاً.', 'ar', new Date(Date.now() + 5000).toISOString());
-  assert.equal(app.spoken.length, 0);
-  assert.equal(app.recordings[0].key, 'obstacle');
-  app.recordings[0].callbacks.onDone();
-  assert.equal(app.gate.playing, false);
-  await app.speech.alert('door', 'يبدو أن هناك باباً مغلقاً في وسط صورة الكاميرا.', 'ar', new Date(Date.now() + 5000).toISOString());
-  assert.equal(app.recordings[1].key, 'closedDoor');
-  assert.equal(app.spoken.length, 0);
+test('automatic obstacle warnings use server Supertonic in every supported language', async () => {
+  for (const [language, message] of [['en', 'A chair blocks the passage.'], ['fr', 'Une chaise bloque le passage.'], ['ar', 'يوجد باب مغلق.']]) {
+    const calls = [];
+    const app = setup(undefined, { async speak(text, callbacks, beforePlay, lang) {
+      calls.push({ text, lang });
+      await beforePlay();
+      callbacks.onDone();
+      return true;
+    } });
+    await app.speech.alert(`urgent-${language}`, message, language, new Date(Date.now() + 5000).toISOString());
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].lang, language);
+    assert.equal(calls[0].text, message);
+    assert.equal(app.spoken.length, 0);
+    assert.equal(app.recordings.length, 0);
+    assert.equal(app.gate.playing, false);
+  }
 });
 
 test('audio setup errors release the microphone gate', async () => {

@@ -309,6 +309,7 @@ class Streams:
                 raise
             except Exception as exc:
                 state.obstacle_error = getattr(exc, "code", "gemini_obstacle_unavailable")
+                logger.warning("Gemini obstacle check failed for session %s: %s", session_id, state.obstacle_error)
                 events.publish(session_id, {"type": "obstacle_error", "code": state.obstacle_error})
             checks.offer(session_id, state, self)
             # Slow requests skip missed ticks, never trigger catch-up uploads.

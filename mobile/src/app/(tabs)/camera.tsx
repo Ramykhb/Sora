@@ -12,7 +12,7 @@ import { NavigationBar } from 'expo-navigation-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useHandsFreeQuestions, useVoiceCommands, useVoiceStreamControls } from '@/providers/voice-commands';
 import { useAuth } from '@/providers/auth';
-import { answerFeedback } from '@/lib/camera-feedback';
+import { answerFeedback, obstacleFailureMessage } from '@/lib/camera-feedback';
 import { useConnectionFeedback, useTaskFeedback } from '@/hooks/use-camera-feedback';
 import { usePreferences } from '@/providers/preferences';
 import type { StreamCommand } from '@/lib/voice-commands';
@@ -51,7 +51,7 @@ function Capture() {
   const [facing, setFacing] = useState<'back' | 'front'>('back');
   const [focused, setFocused] = useState(true); const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [streamPaused, setStreamPaused] = useState(false);
-  const [obstacleUnavailable, setObstacleUnavailable] = useState(false);
+  const [obstacleUnavailable, setObstacleUnavailable] = useState<string | null>(null);
   const { search, send: searchCommand, connection: searchConnection, camera: searchCamera, onEvent: searchEvent } = useGuidedSearch(
     mode === 'live' && session?.status === 'active' && focused && foreground && !streamPaused ? session.id : undefined, language,
   );
@@ -73,7 +73,7 @@ function Capture() {
       if (updated.status === 'active') { setSession(updated); return; }
       cancelled = true;
       setSession(null); setStreamPaused(false); setConnected(false);
-      setVoiceAnswer(''); setViewTip(null); setObstacleAlert(null); setObstacleUnavailable(false);
+      setVoiceAnswer(''); setViewTip(null); setObstacleAlert(null); setObstacleUnavailable(null);
       void speech.stop();
     };
     const live = connectLive(api, `/sessions/${session.id}/events`, event => {
@@ -81,10 +81,10 @@ function Capture() {
       if (event.type === 'session_updated' && event.session) receiveSession(event.session);
       if (cancelled) return;
       searchEvent(event);
-      if (event.type === 'obstacle_error') setObstacleUnavailable(true);
-      if (event.type === 'obstacle_status') setObstacleUnavailable(false);
+      if (event.type === 'obstacle_error') setObstacleUnavailable(event.code || 'gemini_obstacle_unavailable');
+      if (event.type === 'obstacle_status') setObstacleUnavailable(null);
       if (event.type === 'ready') void api.request<CaptureSession>(`/sessions/${session.id}`).then(updated => { if (updated.status !== 'active') receiveSession(updated); }).catch(() => {});
-      if (event.type === 'ready') void api.request<{ obstacle_error?: string }>(`/sessions/${session.id}/stream/status`).then(status => { if (!cancelled) setObstacleUnavailable(!!status.obstacle_error); }).catch(() => {});
+      if (event.type === 'ready') void api.request<{ obstacle_error?: string }>(`/sessions/${session.id}/stream/status`).then(status => { if (!cancelled) setObstacleUnavailable(status.obstacle_error || null); }).catch(() => {});
       const urgentMessage = event.watch_delivery ? event.obstacle_message : event.message;
       if (!streamPaused && (session.alerts_enabled || event.label === 'ocr_stop_sign') && event.type === 'alert' && urgentMessage && event.id && event.expires_at && Date.parse(event.expires_at) > Date.now()) {
         setObstacleAlert({ message: urgentMessage, expiresAt: event.expires_at });
@@ -269,7 +269,7 @@ function Capture() {
         {search && <GuidedSearchCard search={search} onCommand={command => void searchCommand(command)
           .then(reply => { if (reply.message !== reply.search?.message) setError(reply.message); })
           .catch(e => setError(e instanceof Error ? e.message : voiceText('notAvailable', language)))} />}
-        {session.alerts_enabled && obstacleUnavailable && <Label accessibilityRole="alert" style={{ color: colors.danger }} size={14}>Advanced obstacle detection unavailable. Using limited local object warnings.</Label>}
+        {session.alerts_enabled && obstacleUnavailable && <Label accessibilityRole="alert" style={{ color: colors.danger }} size={14}>{obstacleFailureMessage(obstacleUnavailable)}</Label>}
         {!!error && <Label accessibilityRole="alert" style={{ color: colors.danger, backgroundColor: colors.surface, padding: 12, borderRadius: 12 }}>{error}</Label>}
         {preferences.voiceCommands && <Label style={{ color: controlColor, textAlign: 'center' }} size={12}>{voice.status}</Label>}
         {mode === 'live' && routePlayback && routePlayback.text !== voiceAnswer && <RouteAnswer text={routePlayback.text} language={routePlayback.language} color={controlColor} onError={setError} />}

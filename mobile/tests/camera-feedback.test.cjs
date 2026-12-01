@@ -116,3 +116,10 @@ test('camera state confirms recovery only after a previous connected outage', ()
   assert.equal(connection.confirm(true), 'recovered');
   assert.equal(connection.confirm(true), null);
 });
+
+test('automatic detection errors identify Gemini quota without blaming captioning', () => {
+  const { obstacleFailureMessage } = require('../src/lib/camera-feedback.ts');
+  assert.match(obstacleFailureMessage('gemini_quota_exhausted'), /Gemini detection quota is exhausted/);
+  assert.match(obstacleFailureMessage('gemini_timeout'), /timed out/);
+  assert.match(obstacleFailureMessage('gemini_unavailable'), /Retrying automatically/);
+});

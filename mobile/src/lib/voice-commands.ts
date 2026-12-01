@@ -7,7 +7,7 @@ export type PlaybackCommand = 'repeat-answer' | 'repeat-directions' | 'next-step
 export type VoiceCommand = 'start-stream' | StreamCommand | PlaybackCommand | 'stop-listening' | 'start-listening' | 'mute' | 'unmute' | 'send-sos-location';
 const ARABIC_MARKS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 // "Hey Sora", "Hé Sora", "يا سورا" and common recognizer spellings of them.
-const WAKE = /^(?:hey|he|hay|يا|هي|هيا|هاي)\s*(?:sora|[سص]ور[ايه]|سار[اه])(?=\s|$)/;
+const WAKE = /^(?:hey|he|hay|hi|اي|يا|هي|هيا|هاي)\s*(?:sora|sara|sarah|sorra|saura|zora|so ra|[سص]ور[ايه]|سار[اه])(?=\s|$)/;
 const PLEASE = '(?: please| s il te plait| s il vous plait| من فضلك| لو سمحت)?';
 const at = (body: string) => new RegExp(`^(?:${body})${PLEASE}$`);
 export function normalize(transcript: string) {

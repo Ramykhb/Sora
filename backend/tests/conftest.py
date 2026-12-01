@@ -142,3 +142,11 @@ def client(tmp_path, monkeypatch):
         api.headers["Authorization"] = "Bearer " + login.json()["access_token"]
         yield api, factory
     asyncio.run(engine.dispose())
+
+
+@pytest.fixture(autouse=True)
+def reset_gemini_cooldowns():
+    from app.services.ai import gemini
+    gemini._key_cooldowns.clear()
+    yield
+    gemini._key_cooldowns.clear()

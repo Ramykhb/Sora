@@ -157,3 +157,12 @@ export function cameraFeedback(uncertain: boolean, answer: string, warnings: rea
   }
   return advice.generic;
 }
+
+export function obstacleFailureMessage(code: string) {
+  const reason = code === 'gemini_quota_exhausted'
+    ? 'Gemini detection quota is exhausted. Retrying automatically.'
+    : code === 'gemini_timeout'
+      ? 'Gemini detection timed out. Retrying automatically.'
+      : 'Gemini obstacle detection is temporarily unavailable. Retrying automatically.';
+  return `${reason} Using limited local object warnings; saved alert requests are paused.`;
+}

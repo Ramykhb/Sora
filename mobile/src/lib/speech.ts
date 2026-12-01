@@ -4,7 +4,7 @@ import { SpeechController } from './speech-policy';
 import { voiceAudioGate } from './voice-commands';
 import { speechText } from './voice-language';
 import { serverSpeech } from './server-speech';
-import { arabicRecordings, arabicAlertRecording } from './arabic-recordings';
+import { arabicRecordings } from './arabic-recordings';
 
 let audioGeneration = 0;
 let releaseAudio: (() => void) | undefined;
@@ -59,22 +59,13 @@ export const speech = new SpeechController({
       }
       const useServer = options.local
         ? language === 'ar' && !deviceVoice
-        : language === 'ar' || ((!options.urgent || options.dynamicAlert) && (language === 'en' || language === 'fr'));
-      // Answers and requested object alerts use Supertonic on the server.
-      // Immediate obstacle warnings keep their low-latency local playback.
+        : language === 'ar' || language === 'en' || language === 'fr';
+      // Automatic detections use the same Supertonic voice as answers.
       if (useServer) {
         const callbacks = {
           onDone: () => done(options.onDone),
           onError: (error: Error) => done(() => options.onError?.(error)),
         };
-        // Urgent camera warnings use bundled recordings of the same female
-        // voice. They must not wait for a cloud request or change to device TTS.
-        if (language === 'ar' && options.urgent && !options.dynamicAlert) {
-          await prepareAudio();
-          if (generation !== audioGeneration) { done(); return; }
-          arabicRecordings.speak(arabicAlertRecording(text), callbacks);
-          return;
-        }
         let handled = false;
         try { handled = await serverSpeech.speak(speechText(text, options.language), callbacks, prepareAudio, language, options.private); }
         catch { /* A failure before playback may still use the device voice. */ }

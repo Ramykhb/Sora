@@ -1,7 +1,9 @@
 """Server-only Gemini image questions; no API keys or raw frames reach clients."""
 import base64
+import asyncio
 import json
 import secrets
+from time import monotonic
 from typing import Literal
 
 import httpx
@@ -12,6 +14,10 @@ from app.core.errors import BackendError
 from app.services.ai.depth import BANDS, ObjectDistance
 from app.services.ai.safety import ROUTE_QUESTION
 from app.services.ai import object_finder
+
+# Shared by questions and automatic checks. Avoid hammering an exhausted key
+# every two seconds; keep failover inside the original request deadline.
+_key_cooldowns: dict[str, float] = {}
 
 
 class GeminiAnswer(BaseModel):
@@ -200,18 +206,35 @@ async def ask_image(image: bytes, question: str, language: str, *, automatic_obs
 
 async def generate_json(payload, keys):
     try:
-        async with httpx.AsyncClient(timeout=settings.gemini_http_timeout_seconds) as client:
-            response = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
-                headers={"x-goog-api-key": secrets.choice(keys)}, json=payload,
-            )
-            response.raise_for_status()
+        available = [key for key in dict.fromkeys(keys) if _key_cooldowns.get(key, 0) <= monotonic()]
+        if not available:
+            raise BackendError("Gemini quota is temporarily exhausted", 503, "gemini_quota_exhausted")
+        async with asyncio.timeout(settings.gemini_http_timeout_seconds):
+            async with httpx.AsyncClient(timeout=settings.gemini_http_timeout_seconds) as client:
+                for _ in range(min(2, len(available))):
+                    key = secrets.choice(tuple(available))
+                    available.remove(key)
+                    response = await client.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
+                        headers={"x-goog-api-key": key}, json=payload,
+                    )
+                    if response.status_code == 429:
+                        try:
+                            cooldown = max(60, min(3600, float(response.headers.get("Retry-After", "60"))))
+                        except ValueError:
+                            cooldown = 60
+                        _key_cooldowns[key] = monotonic() + cooldown
+                        continue
+                    response.raise_for_status()
+                    break
+                else:
+                    raise BackendError("Gemini quota is temporarily exhausted", 503, "gemini_quota_exhausted")
         candidates = response.json().get("candidates", [])
         if not candidates or candidates[0].get("finishReason") != "STOP":
             raise ValueError("Missing, blocked or truncated Gemini answer")
         parts = candidates[0]["content"]["parts"]
         return "".join(part.get("text", "") for part in parts if not part.get("thought"))
-    except httpx.TimeoutException as exc:
+    except (httpx.TimeoutException, TimeoutError) as exc:
         raise BackendError("Gemini response timed out", 504, "gemini_timeout") from exc
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
         raise BackendError("Gemini analysis unavailable", 503, "gemini_unavailable") from exc

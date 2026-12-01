@@ -55,7 +55,7 @@ def test_provider_errors_are_sanitized(cloud, monkeypatch, status, payload):
     mock_transport(monkeypatch, lambda request: httpx.Response(status, json=payload))
     with pytest.raises(BackendError) as error:
         asyncio.run(gemini.ask_image(b"jpeg", "Question", "en"))
-    assert error.value.code == "gemini_unavailable"
+    assert error.value.code == ("gemini_quota_exhausted" if status == 429 else "gemini_unavailable")
     assert "test-private-key" not in error.value.message
 
 
