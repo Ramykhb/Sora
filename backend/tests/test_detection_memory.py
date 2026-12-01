@@ -24,6 +24,15 @@ from test_auth import account, headers
 
 @pytest.mark.parametrize('question,target', [
     ('alert me when you detect a stop sign', 'a stop sign'),
+    ('alert me when you detect a lantern', 'a lantern'),
+    ('hey saw that alert me when you detect a lantern', 'a lantern'),
+    ('Hey Sara, alert me when you detect a lantern', 'a lantern'),
+    ('Hey Sarah alert me when you detect a lantern', 'a lantern'),
+    ('Hey So Ra alert me when you detect a lantern', 'a lantern'),
+    ('Hey Sorra alert me when you detect a lantern', 'a lantern'),
+    ('هاي سارة نبهني عندما ترى فانوس', 'فانوس'),
+    ('I heard hey saw that alert me when you detect a lantern', None),
+    ('hey saw that lantern yesterday', None),
     ('Please alert me when you see a car!', 'a car'),
     ('Hey so alert me when you detect a laptop', 'a laptop'),
     ('Alert me on detected a laptop', 'a laptop'),
@@ -573,3 +582,26 @@ def test_expired_watches_do_not_block_registration(memory):
     assert len(api.portal.call(detection_memory.pending, owner)) == 1
     api.portal.call(cleanup_once)
     assert len(api.portal.call(detection_memory.pending, owner)) == 1
+
+
+@pytest.mark.parametrize('question', [
+    'alert me when you detect a lantern',
+    'hey saw that alert me when you detect a lantern',
+    'Hey Sara alert me when you detect a lantern',
+    'Hey Sarah, alert me when you detect a lantern',
+    'Hey So Ra alert me when you detect a lantern',
+])
+def test_lantern_alert_is_saved_without_current_view_analysis(memory, monkeypatch, question):
+    api, _, sid, owner = memory
+    monkeypatch.setattr(settings, 'gemini_enabled', True)
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError('Saving an alert must not inspect the current image')
+
+    monkeypatch.setattr(gemini, 'ask_image', forbidden)
+    monkeypatch.setattr(gemini, 'ask_obstacles', forbidden)
+    result = ask(api, sid, question)
+    assert result['answer'] == "Okay, I'll alert you when I detect a lantern."
+    assert result['uncertain'] is False
+    assert result['evidence_frame_ids'] == []
+    assert [row['target'] for row in api.portal.call(detection_memory.pending, owner)] == ['a lantern']

@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import { File } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
+import { appendRecording } from '@/lib/recording-upload';
 import { createMessageDriver, type Recorder } from '@/lib/message-driver';
 import { contactNames, HostedFlow, InboxPoller } from '@/lib/message-host';
 import { speech } from '@/lib/speech';
@@ -12,13 +13,6 @@ import { usePreferences } from '@/providers/preferences';
 
 // Metering gives the levels that tell when a reply has ended.
 const REPLY_RECORDING = { ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true };
-
-async function appendAudio(form: FormData, uri: string) {
-  if (Platform.OS === 'web') {
-    const blob = await (await fetch(uri)).blob();
-    form.append('audio', blob, blob.type.includes('mp4') ? 'reply.m4a' : 'reply.webm');
-  } else form.append('audio', { uri, name: 'reply.m4a', type: 'audio/mp4' } as unknown as Blob);
-}
 
 function deleteFile(uri: string) {
   if (Platform.OS === 'web') { URL.revokeObjectURL(uri); return; }
@@ -57,7 +51,7 @@ export function useMessageFlow({ enabled, canSpeak, muted, notify, progress }: F
       recorder: (): Recorder => latest.current.recorder,
       requestPermission: () => requestRecordingPermissionsAsync(),
       setAudioMode: mode => setAudioModeAsync(mode),
-      appendAudio,
+      appendAudio: appendRecording,
       deleteFile,
       vibrate: style => {
         const impact = style === 'light' ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Heavy;

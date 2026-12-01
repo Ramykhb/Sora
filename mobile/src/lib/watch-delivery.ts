@@ -1,13 +1,10 @@
 import type { WatchNotice } from './api';
 
 export function watchNoticeText(notice: WatchNotice) {
-  const when = Date.parse(notice.observed_at ?? notice.created_at);
-  if (!Number.isFinite(when)) return notice.message;
-  const stamp = new Intl.DateTimeFormat(notice.language, { dateStyle: 'medium', timeStyle: 'short' }).format(when);
-  const heading = notice.observed_at
-    ? { en: 'Camera observation from', fr: 'Observation de la caméra du', ar: 'ملاحظة الكاميرا من' }
-    : { en: 'Watch update from', fr: 'Mise à jour de la surveillance du', ar: 'تحديث المراقبة من' };
-  return heading[notice.language] + ' ' + stamp + '. ' + notice.message;
+  // Keep titles and timestamps in history; spoken delivery is just the result.
+  return notice.code === 'found' && notice.language === 'en'
+    ? notice.message.replace(/^Detected\s*:\s*/i, 'Detected ')
+    : notice.message;
 }
 
 // A completed utterance remains done locally even if its acknowledgment fails.

@@ -38,7 +38,7 @@ Developed for **Multimedia Database and Image Processing — Fall 2026/2027**.
 | Saved destinations | Multiple account-owned nicknames and coordinates managed in mobile Settings; “route home” routes directly to the saved point. |
 | Destination memory | “Route to there,” “take me there,” and similar follow-ups reuse the exact place from the session's previous place answer, using current GPS. |
 | Hands-free interaction | Foreground voice questions, explicit app commands, interruptible spoken answers, mute controls, and a microphone waveform. |
-| Voice messages | Approved contacts type on the dashboard; the phone announces and reads each message and sends a spoken reply or a new message as a recording with its transcript. Hands-free in English, French, and Arabic, with the camera on or off. |
+| Voice messages | The dashboard signed in with the same email sends messages; the phone announces and reads each message and sends a spoken reply or a new message as a recording with its transcript. Hands-free in English, French, and Arabic, with the camera on or off. |
 | SOS location sharing | An explicit voice or button action submits current GPS and a map link by email to the account's configured SOS contact through Brevo. |
 | Shared dashboard | Live video, retained scenes, image details, search, conversations, speech tools, alerts, feedback, and account settings. |
 | Accessible interface | Labeled controls, screen-reader states, light/dark appearance, spoken responses, and a scrollable live message panel for long answers. |
@@ -105,27 +105,27 @@ Repeat and stop-speaking commands also accept the “Hey Sora” prefix and rema
 
 ### Voice messages
 
-Voice messages connect the phone user with people they approve. Each person has an ordinary Sora account.
+Voice messages connect the dashboard and phone signed in to the same Sora account (same email).
 
-1. The contact registers on the dashboard, opens **Messages**, and sends a request to the user's account email. The dashboard answers the same way whether or not the email has an account.
-2. The user approves or declines: by voice (Sora reads the requester's name **and email** and says they will receive recordings of voice replies), in phone **Settings → Message contacts**, or on the dashboard. A contact grants messaging only, never access to camera sessions, images, questions, or alerts.
-3. The contact types a message. With the app open, Sora says who it is from and asks whether to read it. After reading, it asks whether to reply.
+1. Sign in on the dashboard and phone with the same email. **Messages** opens the account conversation automatically; there is no contact request or approval step.
+2. The dashboard labels the other side **Mobile**; the phone labels it **Dashboard**. Phone **Settings → Dashboard messaging** shows the matching email.
+3. Type a message on the dashboard. With the app open, Sora says who it is from and asks whether to read it. After reading, it asks whether to reply.
 4. After “yes”, Sora counts down 3, 2, 1, vibrates (if vibration is on), records, and vibrates again when recording ends. Recording ends after about 2.5 seconds of silence following speech, or at 55 seconds; a recording stopped at that cap is then sent like any other. The reply is sent without a read-back, and Sora confirms it.
 
-The wake phrase is optional for the phrases below, answers included (“Hey Sora, yes”); an answer said twice (“oui oui”, “لا لا”) counts once, while one asked as a question (“yes?”) does not count. For a contact request or a “Do you mean …?” question, “yes” counts only once Sora has said the whole question, with the name and email; an earlier “yes” makes Sora ask again, and “no” counts at any time. Replace “Sam” with the contact's name.
+With the default **Require Hey Sora** setting, prefix new message requests with “Hey Sora”. Exact yes/no answers after a completed message prompt need no prefix; “stop speaking” and SOS also remain direct controls. Open listening can be restored in Settings for quiet rooms. Answers may still include the wake phrase (“Hey Sora, yes”); an answer said twice (“oui oui”, “لا لا”) counts once, while one asked as a question (“yes?”) does not count. With Require Hey Sora enabled, yes/no counts only after Sora has finished the full message prompt; speech begun over the prompt does not count as an answer. The recipient on the phone is “Dashboard” (also “tableau de bord”, “داشبورد”, or “لوحة التحكم”).
 
 | Purpose | English | French | Arabic |
 | --- | --- | --- | --- |
 | New messages | “Do I have any messages?” / “Read my messages” | “Est-ce que j'ai des messages ?” / “Lis mes messages” | “هل عندي رسائل؟” / “اقرأ رسائلي” |
 | Heard but unanswered | “Which messages haven't I replied to?” / “Did I not reply to any messages?” | “À quels messages je n'ai pas répondu ?” | “أي رسائل لم أرد عليها؟” / “شو الرسايل اللي ما رديت عليها؟” |
-| Start a message | “Send a message to Sam” / “Message Sam” / “Text Sam” / “Chat with Sam” | “Envoie un message à Sam” / “Écris à Sam” / “Discute avec Sam” | “أرسل رسالة إلى سامي” / “ابعت رسالة لسامي” / “راسل سامي” / “احكي مع سامي” |
-| Name only (Sora asks first) | “Sam” | “Sam” | “سامي” |
+| Start a message | “Send a message to Dashboard” / “Message Dashboard” | “Envoie un message à tableau de bord” | “أرسل رسالة إلى داشبورد” / “راسل لوحة التحكم” |
+| Name only (Sora asks first) | “Dashboard” | “tableau de bord” | “داشبورد” |
 | Answer a question | “yes” / “no” | “oui” / “non” | “نعم” / “ايه” / “لا” / “مش هلق” |
 | Cancel a reply or new message (during the countdown, or as the whole recorded reply) | “cancel” | “annuler” | “إلغاء” |
 | Repeat the message or question | “Repeat that” | “Répète la réponse” | “أعد الإجابة” |
 | End the message dialogue | “Stop speaking” | “Arrête de parler” | “توقف عن الكلام” |
 
-- **Names.** A spoken name matches the nickname, full display name, or first name, ignoring case and accents. When several contacts match, Sora asks about them one at a time, with their email. The recognizer writes names in the phone's language, so an Arabic phone will not match a name stored in Latin letters: give the contact a **nickname** in the script you speak, in phone Settings or on the dashboard. Nicknames are private to you and are also used in announcements. “Send a message to …” with an unknown name answers that there is no such contact. The looser “Message”, “Text”, and “Chat with” forms (also “Discute avec”, “راسل”, and “احكي مع”) are treated as ordinary speech unless a contact matches.
+- **Recipient.** Say “send a message to Dashboard” or just “Dashboard” to start a message to your matching dashboard. French and Arabic names for the dashboard are also recognized. The existing confirmation, countdown, recording and cancellation flow is unchanged.
 - **Cancelling.** Say “cancel” during the countdown, or make it the whole recorded reply; a reply that only contains the word among others is sent. If nothing is heard within about 8 seconds in a quiet room, nothing is sent and Sora offers one retry. In steady noise it may be unable to detect silence and then records up to 55 seconds.
 - **When Sora speaks up.** Only while the app is open and signed in, voice commands and **Read answers aloud** are on, and Sora is not muted; it waits for current speech, questions, and the user to finish. A paused stream or **Hands-free questions** being off does not block messages. The phone checks about every four seconds. **Nothing is announced while the app is closed or in the background**; there are no push notifications. After “Stop speaking”, new announcements wait at least 30 seconds.
 - **Heard and replied.** The phone marks a message heard only after it finishes reading it; the dashboard does so when its conversation is open and visible. Writing to a contact marks everything heard from them as replied. An unanswered question is repeated once after 8 seconds and then dropped. A declined or ignored message is not announced again until the app restarts, you sign in again, or the same contact sends something new; ask “read my messages” at any time.
@@ -152,7 +152,7 @@ flowchart LR
 | Dashboard | React 19, Vite 7, authenticated HTTP/WebSocket clients, receive-only WebRTC video. |
 | API and persistence | FastAPI, Pydantic, asynchronous SQLAlchemy, Alembic, PostgreSQL 16, pgvector, RustFS S3-compatible storage. |
 | Image processing | OpenCV, Pillow, contrast enhancement, denoising, sharpening, quality checks, and perceptual-hash deduplication. |
-| Local AI | YOLO11 nano, PaddleOCR PP-OCRv5, Qwen2.5-VL 3B, Qwen3 Embedding 0.6B, faster-whisper base, Supertonic 3 speech, and eSpeak NG as a backup voice. |
+| Local AI | YOLO11 nano, PaddleOCR PP-OCRv5, Qwen2.5-VL 3B, Qwen3 Embedding 0.6B, faster-whisper base, Supertonic 3 speech. |
 | Live transport | aiortc, bounded media queues, authenticated signaling, and optional coturn relay. |
 | External integrations | Gemini for current images; Google Places and Routes for location queries; Groq for place-query interpretation; Brevo for SOS email. |
 
@@ -296,7 +296,7 @@ Migration `0006_place_context` adds destination memory. Answers created before t
 
 Migration `0007_saved_destinations` adds account-owned saved coordinates. Apply migrations and reload mobile JavaScript to use Saved destinations in Settings and short nickname route commands; no new native module is required.
 
-Migration `0012_voice_messages` adds contacts and messages. Apply migrations, restart the API and dashboard, and reload mobile JavaScript. Voice messages use native modules the app already depends on, including speech recognition; standalone apps with embedded bundles need a new build.
+Migration `0012_voice_messages` adds contacts and messages; `0014_account_messages` adds dashboard/mobile direction for automatic account conversations. Apply migrations, restart the API and dashboard, and reload mobile JavaScript. Voice messages use native modules the app already depends on, including speech recognition; standalone apps with embedded bundles need a new build.
 
 ### Logs and shutdown
 
@@ -316,7 +316,7 @@ For remote access, configure reachable ICE/TURN addresses and HTTPS/WSS. Phone `
 - **Image privacy:** detected faces are blurred in both retained image variants before storage and analysis. Saved images are normalized and stripped of EXIF metadata. Face detection can miss faces; there is no identity recognition.
 - **Retention and deletion:** expired records are hidden from reads. Background cleanup removes metadata and uses a durable deletion outbox for image and message-recording objects. Users can delete retained data sooner.
 - **Transient media:** continuous camera video and the recordings uploaded for spoken questions and standalone transcription are not retained by the backend. Selected privacy-processed images, session question text, answers, and associated metadata are retained. Voice-message recordings are retained, as described next.
-- **Voice messages and recordings:** a spoken reply or voice-started message is stored on the Sora server as a **voice recording** with its transcript and **shared with that contact**, who can play it. The server transcribes it with its local Whisper model. Messages and recordings are **kept for 30 days** by default (`MESSAGE_RETENTION_DAYS`), independently of camera retention. Either side removing the contact deletes the conversation and recordings for both; deleting an account deletes the messages it sent and received. Through the API only the two members can reach them; administrators have no access. They are not end-to-end encrypted, so whoever operates the server and its storage can access them.
+- **Voice messages and recordings:** a spoken reply or voice-started message is stored on the Sora server as a **voice recording** with its transcript and **shared with the dashboard signed in to the same account**, where it can be played. The server transcribes it with its local Whisper model. Messages and recordings are **kept for 30 days** by default (`MESSAGE_RETENTION_DAYS`), independently of camera retention. Deleting the account deletes its conversation and recordings. Through the API only the signed-in account can reach its dashboard/mobile conversation; administrators have no access. They are not end-to-end encrypted, so whoever operates the server and its storage can access them.
 - **Reading messages aloud:** message text read aloud is **never sent to a cloud voice**. The phone asks the Sora server to use only its local voices, or uses the phone's own voice; spoken lines containing contact names or emails are handled the same way. The message flow runs on the phone and does not submit message text to a cloud language model; it filters Sora's own playback out of what the microphone hears, which still needs device verification. The phone's speech recognition and voice engines belong to the operating system and may use its network service; up to 20 contact names are given to the recognizer as hints.
 - **Cloud data:** enabling Gemini sends a face-redacted snapshot and question to Google. Places/Routes receive the relevant location/query or origin/destination; optional Groq receives the place question for interpretation. SOS sharing sends the requested location email through Brevo. Device speech recognition may also use its platform's network service.
 - **Destination memory:** stored place metadata belongs to the session's retained answers, follows their expiry/deletion, and is excluded from the public answer response. Follow-ups request new GPS rather than reusing the earlier origin.

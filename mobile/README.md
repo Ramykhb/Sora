@@ -62,7 +62,7 @@ Register and sign in, consent to camera processing, then start a session. The ph
 
 On iPhone, rebuild and install the native app after adding WebRTC: connect/unlock the device, enable Developer Mode, then run `npm run ios -- --device` (Xcode and CocoaPods required). Expo Go and old development binaries cannot load the WebRTC module; the app displays a rebuild message instead. A prebuild-generated `ios/` directory is ignored by Git and must be regenerated with Expo after native configuration changes. The backend's TURN relay must be reachable from the phone; see [WebRTC networking](../backend/docs/environment.md#webrtc-networking).
 
-Use Current view for fresh evidence, Memory for retained frames, or Auto for backend scope selection. Record a voice question and tap again to send it; recordings automatically stop at 55 seconds (backend default maximum: 60). Backend Whisper handles recognition. Answers use native TTS automatically, with authenticated server WAV playback available per answer. English, French and Arabic preferences are saved per capture session. Models and speech binaries must be prepared on the backend; their errors and uncertainty are displayed.
+Use Current view for fresh evidence, Memory for retained frames, or Auto for backend scope selection. Record a voice question and tap again to send it; recordings automatically stop at 55 seconds (backend default maximum: 60). Backend Whisper handles recognition. All answers, prompts, countdowns and alerts use server Supertonic, with authenticated WAV playback available per answer. No alternate voice is selected when it fails. English, French and Arabic preferences are saved per capture session. Models and speech binaries must be prepared on the backend; their errors and uncertainty are displayed.
 
 Moments shows retained sessions, enhanced/original images, OCR, object detections, semantic search, optional time bounds, conversations and feedback. Images and sessions can be deleted. Settings supports profile changes, password changes, device revocation, sign-out and account deletion. Password resets and verification accept the token from the backend email link; delivery requires backend SMTP configuration. This mobile client exposes user workflows; administrator operations remain in the dashboard/API.
 
@@ -128,7 +128,7 @@ Replay history is held only in the current app process, clears on sign-out/accou
 Preferences includes a **Hands-free voice** switch, listening status and a retry
 button. The switch controls automatic questions and commands. Listening pauses in
 the background and while recording a voice question, then resumes. During SORA
-answer playback it remains active so speaking can interrupt the answer. The phone’s speech service may use the network. The listener
+answer playback it remains active for deliberately addressed commands and questions. The phone’s speech service may use the network. The listener
 does not save audio recordings; recognized questions are submitted as text to the
 session question endpoint and retained with the session conversation.
 [Voice messages](#voice-messages) are recorded separately, and those recordings
@@ -151,6 +151,8 @@ is saved. Direct hands-free questions continue to receive spoken replies.
 
 
 ### Chatting without automatic questions
+
+**Require Hey Sora** is on by default, including when upgrading older saved preferences. Start a new question, search, message request, or playback request with the wake phrase, for example **“Hey Sora, what is in front of me?”**. Unaddressed conversation is ignored during playback and while idle. A partial recognition result never interrupts TTS in this mode; a complete addressed utterance can. Saying only “Hey Sora” does not arm the next utterance. **“Stop speaking”** and SOS remain direct controls. Yes/no answers are accepted only while a message prompt is waiting, after it has finished; late results from speech begun over the prompt are ignored. To restore open listening in a quiet room, turn off **Settings → Hands-free voice controls → Require Hey Sora**.
 
 Say **“Hey Sora, stop listening”** to ignore ordinary speech while keeping app
 commands available. Say **“Hey Sora, start listening”** (or **“resume listening”**)
@@ -184,15 +186,12 @@ The Hey Sora stream command continues to use the same startup flow.
 
 ## Interrupting spoken answers
 
-With Hands-free voice enabled and the app open, start speaking while SORA reads an
-answer. Playback stops on the first recognized user words, before the sentence is
-finalized. The listener keeps the rest of that utterance so you can ask a follow-up
-question or issue a Hey Sora command. This also pauses the optional server voice.
+With Hands-free voice and the default **Require Hey Sora** enabled, start a new request with “Hey Sora” while Sora reads an answer. Playback stops only when the addressed utterance is finalized, and the complete request is handled once. Unaddressed speech and partial recognition leave playback running. Say the exact phrase “stop speaking” to stop directly. Disabling Require Hey Sora restores the earlier behavior of interrupting on any recognized partial speech.
 
 Recognition uses the shared play-and-record audio session and iOS voice processing
 for speaker echo cancellation. Known words from SORA's playback are filtered out,
 including a short tail of delayed recognition results, to reduce false interruptions and
-Hey Sora commands picked up from the speaker. Normal conversation can stop playback in commands-only
+Hey Sora commands picked up from the speaker. With **Require Hey Sora** disabled, normal conversation can stop playback in commands-only
 mode, but it still cannot submit questions while question listening is off or the
 stream is paused. Turning off Hands-free voice disables voice interruption too.
 
@@ -247,19 +246,19 @@ Saved destinations belong to your signed-in account and persist across app/backe
 
 ## Voice messages
 
-Approved contacts type on the dashboard **Messages** page. The phone announces and reads their messages and sends spoken replies, with the camera on or off. Phrases in all three languages and the full dialogue are in the [project README](../README.md#voice-messages). In English: “read my messages”, “which messages haven't I replied to”, “send a message to Sam”, or just “Sam”; answer “yes” or “no” (also after “Hey Sora”, or said twice), and say “cancel” during the countdown, or as the whole recorded reply, to drop it.
+The dashboard signed in with the same email types on its **Messages** page. The account conversation connects automatically, without adding or approving contacts. Say “Hey Sora, send a message to Dashboard” to start a new message. The phone announces and reads their messages and sends spoken replies, with the camera on or off. Phrases in all three languages and the full dialogue are in the [project README](../README.md#voice-messages). In English: “read my messages”, “which messages haven't I replied to”, “send a message to Sam”, or just “Sam”; answer “yes” or “no” (also after “Hey Sora”, or said twice), and say “cancel” during the countdown, or as the whole recorded reply, to drop it.
 
-**Settings → Message contacts** approves or declines requests, sets a nickname, and removes a contact (after a confirmation; it deletes the conversation and recordings for both people). Requests are sent from the dashboard. A nickname in the script you speak lets Sora match a contact whose account name uses another script.
+**Settings → Dashboard messaging** shows the account email used to pair the dashboard and phone automatically. No contact request or approval is needed.
 
 Voice replies and voice-started messages are recorded to a temporary file, transcribed by the backend, and sent as audio plus transcript. The contact receives the recording; the server keeps it for 30 days by default. The app deletes its temporary file after sending succeeds or when the dialogue is left. If transcription fails, the recording is sent without a transcript. Message text read aloud is never sent to a cloud voice.
 
-Messages need **Hands-free voice**, a build with speech recognition (the web client only manages contacts), and Sora unmuted with **Read answers aloud** on. While muted, nothing is announced, message requests only get the on-screen and screen-reader notice to unmute, and no answer is taken; a reply already being sent still goes out and its result is told after unmuting. While a reply is sent the screen shows “Sending your message to …” with one light vibration, and commands work normally. Ordinary speech in the few seconds after a recording ends is ignored (longer while you keep talking, at most a minute), so words that run on past the reply never become an assistant question. The app checks the inbox about every four seconds only while it is open, so nothing is announced while it is closed or in the background. Arabic written in Latin letters reads poorly. Apply backend migration `0012_voice_messages` and reload mobile JavaScript.
+Messages need **Hands-free voice**, a build with speech recognition (the web client only manages contacts), and Sora unmuted with **Read answers aloud** on. While muted, nothing is announced, message requests only get the on-screen and screen-reader notice to unmute, and no answer is taken; a reply already being sent still goes out and its result is told after unmuting. While a reply is sent the screen shows “Sending your message to …” with one light vibration, and commands work normally. Ordinary speech in the few seconds after a recording ends is ignored (longer while you keep talking, at most a minute), so words that run on past the reply never become an assistant question. The app checks the inbox about every four seconds only while it is open, so nothing is announced while it is closed or in the background. Arabic written in Latin letters reads poorly. Apply backend migrations through `0014_account_messages` and reload mobile JavaScript; a standalone Release installation needs a new build.
 
 The dialogue is in `src/lib/message-flow.ts`, phrases in `message-intent.ts`, spoken lines in `message-text.ts`, the recorder and server calls in `message-driver.ts`, and end-of-reply detection in `reply-endpoint.ts`. Microphone handover, silence detection, echo, and interruptions still need the [physical-phone checklist](../docs/demo.md#voice-messages-on-a-physical-phone).
 
 ## Find an object
 
-While live assistance is running, ask **“Help me find my backpack,” “Where is my phone?”**, or **“Can you see my keys?”** without the “Hey Sora” prefix. The current frame is analyzed for the requested object, and Sora speaks/displays its position relative to the camera image: left/center/right and top/middle/bottom. Use **“repeat that”** to replay the answer. Each question analyzes a fresh snapshot; it does not start continuous object tracking.
+While live assistance is running, ask **“Help me find my backpack,” “Where is my phone?”**, or **“Can you see my keys?”** after “Hey Sora” with the default protected listening setting. The current frame is analyzed for the requested object, and Sora speaks/displays its position relative to the camera image: left/center/right and top/middle/bottom. Use **“repeat that”** to replay the answer. Each question analyzes a fresh snapshot; it does not start continuous object tracking.
 
 Gemini, when enabled on the backend, checks visual matches and requested attributes. The local detector provides a fallback for supported object classes; unsupported classes or attributes, poor visibility, weak matches, and multiple possible matches remain uncertain. A matching object is not proof that it belongs to the user. Not finding a target in one image does not establish that it is absent from the surroundings. Answers may add a coarse distance band such as “about 5 meters in front of you”; it is a monocular estimate, not a measurement. No walking/reaching instructions are inferred. Missing/stale camera evidence requests a new view. Ask explicitly historical questions, such as “Where was my backpack earlier?”, to search retained memory. This feature uses existing question and speech interfaces and requires the updated backend rather than a native app rebuild.
 

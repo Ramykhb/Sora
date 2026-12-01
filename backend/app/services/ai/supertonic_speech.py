@@ -57,7 +57,7 @@ def prepare():
 
 
 def synthesize(text: str, language: str, owner: str = "") -> bytes:
-    """Return a mono 16-bit WAV, or raise so that another voice can be used.
+    """Return a mono 16-bit WAV, or report speech unavailable.
 
     Audio is cached only for the owning account: a shared cache would let reply times
     reveal what someone else had asked to hear.
@@ -96,6 +96,11 @@ def synthesize(text: str, language: str, owner: str = "") -> bytes:
             while sum(map(len, _cache.values())) > _CACHE_BYTES:
                 _cache.popitem(last=False)
     return audio
+
+
+def warmup():
+    """Load the engine and voice before the first user playback request."""
+    synthesize("Hello.", "en")
 
 
 def _cut(text: str, limit: int, earliest: bool) -> int:

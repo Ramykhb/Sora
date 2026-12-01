@@ -104,7 +104,7 @@ export class ApiClient {
   }
   async response(path: string, init: RequestInit = {}, fetchResponse: (url: string, init: RequestInit) => Promise<Response> = fetchBounded) {
     const token = await this.token();
-    const send = (value: string) => fetchResponse(this.url(path), { ...init, headers: { ...init.headers, Authorization: `Bearer ${value}` } });
+    const send = (value: string) => fetchResponse(this.url(path), { ...init, headers: { ...init.headers, 'X-Message-Client': 'mobile', Authorization: `Bearer ${value}` } });
     let response = await send(token);
     if (response.status === 401) {
       const next = this.tokens?.access_token !== token && this.tokens ? this.tokens.access_token : await this.refresh();

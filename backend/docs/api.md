@@ -27,7 +27,7 @@ Do not form public S3 URLs. Images are served through the authenticated API. Inp
 - `GET /sessions/{id}/questions/{question_id}/audio`: WAV of that answer.
 - `POST /sessions/{id}/questions/{question_id}/feedback`: JSON `rating` (correct/incorrect/unsure), optional notes.
 - `POST /speech/transcriptions`: multipart audio and optional language; transcript and detected language.
-- `POST /speech/synthesis`: JSON `text`, `language`, optional `provider` (`default`, `gemini`, or `fast` to skip Supertonic); WAV response. The mobile client can also use its native TTS.
+- `POST /speech/synthesis`: JSON `text`, `language`, optional `provider` (`default`, or `local` to read private text as written); Supertonic WAV response. Removed providers are rejected. A Supertonic failure returns 503 without another voice.
 - `POST /speech/stream`: JSON `text`, `language`; newline-delimited WAV frames (`{"type":"audio","data":...}`) followed by `{"type":"done"}`.
 
 Current-view questions select the newest retained frame without a semantic embedding request. While streaming, a question can save a fresh received snapshot even when ordinary sampling rejects stationary duplicates. The original timestamps of old frames are never changed. Evidence must still be fresh after inference. Explicit text-reading questions use retained OCR as model context; visual appearance/location questions use actual camera images. Multiple views are combined into one bounded, numbered contact sheet, with panel-to-frame mapping and full-resolution OCR in the context.
@@ -55,25 +55,21 @@ The same command parser is used for text and camera voice questions. See [Sora W
 
 The session questions endpoint continues to handle snapshot descriptions, object questions, older evidence, and Watch requests. See [Guided Search commands and limitations](guided-search.md).
 
-## Contacts and messages
+## Account messages
 
-All endpoints require a bearer token and act only on the signed-in account's contacts and messages; administrators have no extra access. A contact grants messaging only, never access to sessions, images, questions or alerts.
+All messaging endpoints require a bearer token. Current clients send `X-Message-Client: dashboard` or `X-Message-Client: mobile`; CORS allows this header. It chooses conversation direction only, never account identity or authorization. Both clients sign in to the same account (normalized email). Administrators have no extra messaging access.
 
-A contact is `{id, user_id, display_name, nickname, email, status, incoming, unread}`. `user_id`, `display_name` and `email` describe the other account, `nickname` is the caller's private name for it, `status` is `pending` or `accepted`, `incoming` is true when the other side asked, and `unread` counts unheard messages.
+`GET /contacts` automatically returns one accepted account conversation, with the existing `{id, user_id, display_name, nickname, email, status, incoming, unread}` shape. The ID is stable across sessions and shared by both clients. The peer is called **Mobile** from the dashboard and **Dashboard** from the phone; `email` is the signed-in account's email. No contact creation, approval, or removal is needed. Unread counts include only incoming messages for this client side. `POST /contacts` with a client-side header and `DELETE /contacts/{id}` for an account conversation return 405.
 
-- `GET /contacts`: accepted contacts plus requests awaiting the caller's approval. The caller's own pending requests are not listed.
-- `POST /contacts`: JSON `{"email":"friend@example.com"}`. Returns 202 `{"status":"sent"}` whether or not the address has an account. Rate-limited per account (429).
-- `POST /contacts/{id}/accept`: recipient only; returns the contact.
-- `PATCH /contacts/{id}`: JSON `{"nickname":"Sam"}` (up to 80 characters; empty clears it). Accepted contacts only (403 while pending).
-- `DELETE /contacts/{id}`: either side declines or removes; returns 204. Deletes the conversation and its recordings for both. A new request must be approved before messaging again.
+The legacy email-contact endpoints remain available to older clients without this header. Legacy records and recordings are preserved separately; they are not mixed into the automatic account inbox. A current client cannot read or send to a legacy contact through messaging endpoints.
 
-A message is `{id, contact_id, sender_id, sender_name, text, language, has_audio, outgoing, created_at, heard_at, replied_at}`. `sender_name` is the caller's nickname for the sender when set, `language` is en/fr/ar, and times are UTC.
+A message is `{id, contact_id, sender_id, sender_name, text, language, has_audio, outgoing, created_at, heard_at, replied_at}`. `sender_name` identifies Dashboard or Mobile for an account conversation, `language` is en/fr/ar, and times are UTC.
 
 - `GET /contacts/{id}/messages`: a page of the newest messages, ordered oldest first; `limit` (1-100, default 100) and `offset` count back from the newest.
-- `POST /contacts/{id}/messages`: multipart UUID `client_id`, optional `text` (up to 1,000 characters), optional `language` (en/fr/ar, used when the text does not identify one) and optional `audio` (`audio/mp4`, `audio/m4a`, `audio/x-m4a`, `audio/webm` or `audio/wav`, within the upload limit). Text or a recording is required. Returns 201. Repeating a `client_id` returns the stored message; reusing it for another contact returns 409. Sending marks every heard message from that contact as replied.
+- `POST /contacts/{id}/messages`: multipart UUID `client_id`, optional `text` (up to 1,000 characters), optional `language` (en/fr/ar, used when the text does not identify one) and optional `audio` (`audio/mp4`, `audio/m4a`, `audio/x-m4a`, `audio/webm` or `audio/wav`, within the upload limit). Text or a recording is required. Returns 201. Repeating a `client_id` returns the stored message; reusing it for another conversation or client side returns 409. Sending marks every heard message from that contact as replied.
 - `GET /messages/inbox`: `{requests, contacts, messages}`, where `messages` are incoming messages not yet replied to, oldest first.
-- `POST /messages/{id}/heard`: recipient only; records the first time heard and returns the message.
-- `GET /messages/{id}/audio`: the recording, for either member, with `Cache-Control: no-store`.
+- `POST /messages/{id}/heard`: incoming client side only; records the first time heard and returns the message.
+- `GET /messages/{id}/audio`: the recording, for either client of the same account, with `Cache-Control: no-store`.
 
 Listing or sending to a pending contact returns 403. Missing, foreign, removed and expired resources return 404.
 

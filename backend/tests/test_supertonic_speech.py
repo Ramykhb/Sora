@@ -9,7 +9,7 @@ import pytest
 
 from app.core.config import Settings, settings
 from app.core.errors import BackendError
-from app.services.ai import gemini_speech, speech, speech_stream, supertonic_speech
+from app.services.ai import speech, speech_stream, supertonic_speech
 
 
 class Processor:
@@ -47,12 +47,6 @@ def engine(monkeypatch):
     return fake
 
 
-def local_espeak(monkeypatch):
-    monkeypatch.setattr(speech.shutil, "which", lambda _: "espeak-ng")
-    result = type("Result", (), {"stdout": b"espeak-wave"})()
-    monkeypatch.setattr(speech.subprocess, "run", lambda *args, **kwargs: result)
-
-
 def test_supertonic_is_the_default_voice():
     defaults = Settings(_env_file=None)
     fields = Settings.model_fields
@@ -73,10 +67,9 @@ def test_all_languages_return_playable_wav_from_the_configured_voice(engine, lan
     assert engine.calls == [(text, "F1", 8, language)]
 
 
-def test_arabic_prefers_supertonic_over_gemini(engine, monkeypatch):
-    monkeypatch.setattr(settings, "gemini_tts_enabled", True)
-    monkeypatch.setattr(gemini_speech, "synthesize_arabic", lambda _: pytest.fail("cloud used"))
-    assert speech.synthesize("مرحبا", "ar").startswith(b"RIFF")
+def test_obsolete_cloud_voice_settings_are_removed():
+    assert not any(name.startswith("gemini_tts_") for name in Settings.model_fields)
+    assert "espeak_binary" not in Settings.model_fields
 
 
 def test_short_prompts_are_cached_per_voice_and_language(engine, monkeypatch):
@@ -128,24 +121,13 @@ def test_unsafe_text_is_replaced_before_synthesis(engine):
     assert engine.calls[0][0] == "لا تتوفر صور واضحة كافية للإجابة."
 
 
-@pytest.mark.parametrize("text,fail", [("Hello", True), ("🙂", False)])
-def test_failure_falls_back_to_espeak(engine, monkeypatch, text, fail):
-    local_espeak(monkeypatch)
+@pytest.mark.parametrize("language,text,fail", [("en", "Hello", True), ("ar", "مرحبا", True), ("fr", "Bonjour", True), ("en", "🙂", False)])
+def test_supertonic_failure_reports_unavailable_without_another_voice(engine, language, text, fail):
     engine.fail = fail
-    assert speech.synthesize(text, "en") == b"espeak-wave"
-
-
-def test_arabic_failure_falls_back_to_gemini_when_enabled(engine, monkeypatch):
-    engine.fail = True
-    monkeypatch.setattr(settings, "gemini_tts_enabled", True)
-    monkeypatch.setattr(gemini_speech, "synthesize_arabic", lambda _: b"gemini-wave")
-    assert speech.synthesize("مرحبا", "ar") == b"gemini-wave"
-
-
-def test_fast_requests_skip_supertonic_for_urgent_warnings(engine, monkeypatch):
-    local_espeak(monkeypatch)
-    assert speech.synthesize("Obstacle ahead.", "en", fast=True) == b"espeak-wave"
-    assert engine.calls == []
+    with pytest.raises(BackendError) as error:
+        speech.synthesize(text, language)
+    assert error.value.code == "tts_unavailable"
+    assert "private runtime detail" not in error.value.message
 
 
 def test_missing_model_is_reported_without_downloading(monkeypatch, tmp_path):
@@ -219,35 +201,33 @@ def test_stream_route_serves_every_language_without_gemini(client, engine, langu
     assert engine.calls[0][3] == language
 
 
-def test_stream_route_falls_back_to_gemini_before_any_audio(client, engine, monkeypatch):
-    from app.api.routes import speech as routes
-
+@pytest.mark.parametrize("language", ["en", "fr", "ar"])
+def test_stream_failure_returns_503_without_replacement_audio(client, engine, language):
     api, _ = client
     engine.fail = True
-    monkeypatch.setattr(settings, "gemini_tts_enabled", True)
-
-    async def cloud(text):
-        yield b'{"type":"done"}\n'
-
-    monkeypatch.setattr(routes, "audio_frames", cloud)
-    response = api.post("/api/v1/speech/stream", json={"text": "مرحبا", "language": "ar"})
-    assert response.status_code == 200
-    # Gemini only speaks Arabic here; the phone supplies the other fallbacks.
-    english = api.post("/api/v1/speech/stream", json={"text": "Hello", "language": "en"})
-    assert english.status_code == 503
-    assert "private runtime detail" not in english.text
+    response = api.post("/api/v1/speech/stream", json={"text": "Hello", "language": language})
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "tts_unavailable"
+    assert "private runtime detail" not in response.text
 
 
-def test_synthesis_route_forwards_the_fast_choice(client, monkeypatch):
+def test_synthesis_route_preserves_privacy_without_selecting_another_voice(client, monkeypatch):
     from app.api.routes import speech as routes
-
     api, _ = client
     seen = []
     monkeypatch.setattr(routes, "synthesize", lambda *args: seen.append(args) or b"RIFF")
-    for provider in ("default", "fast"):
+    for provider in ("default", "local"):
         body = {"text": "Hello", "language": "en", "provider": provider}
         assert api.post("/api/v1/speech/synthesis", json=body).status_code == 200
-    assert [args[2] for args in seen] == [False, True]
+    assert [args[3] for args in seen] == [False, True]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/speech/stream", "/api/v1/speech/synthesis"])
+@pytest.mark.parametrize("provider", ["gemini", "fast"])
+def test_removed_voice_providers_are_rejected(client, path, provider):
+    api, _ = client
+    response = api.post(path, json={"text": "Hello", "language": "en", "provider": provider})
+    assert response.status_code == 422
 
 
 def test_numbers_reach_the_voice_as_words(engine):
@@ -262,45 +242,28 @@ def test_threads_default_to_the_measured_fast_setting(monkeypatch, configured, c
     assert supertonic_speech.threads() == expected
 
 
-def private_gemini(monkeypatch):
-    """Enable Gemini, and fail the test if private text reaches either of its voices."""
-    from app.api.routes import speech as routes
-
-    monkeypatch.setattr(settings, "gemini_tts_enabled", True)
-    monkeypatch.setattr(gemini_speech, "synthesize_arabic", lambda _: pytest.fail("cloud used"))
-    monkeypatch.setattr(routes, "audio_frames", lambda _: pytest.fail("cloud used"))
-
-
 @pytest.mark.parametrize("supertonic", [True, False])
-def test_private_stream_never_falls_back_to_gemini(client, engine, monkeypatch, supertonic):
+@pytest.mark.parametrize("path", ["/api/v1/speech/stream", "/api/v1/speech/synthesis"])
+def test_private_speech_failure_never_switches_voice(client, engine, monkeypatch, supertonic, path):
     api, _ = client
-    private_gemini(monkeypatch)
     engine.fail = True
     monkeypatch.setattr(settings, "supertonic_enabled", supertonic)
     body = {"text": "مرحبا", "language": "ar", "provider": "local"}
-    response = api.post("/api/v1/speech/stream", json=body)
+    response = api.post(path, json=body)
     assert response.status_code == 503
     assert "tts_unavailable" in response.text
-
-
-@pytest.mark.parametrize("supertonic", [True, False])
-def test_private_synthesis_falls_back_to_espeak_not_gemini(client, engine, monkeypatch, supertonic):
-    api, _ = client
-    private_gemini(monkeypatch)
-    local_espeak(monkeypatch)
-    engine.fail = True
-    monkeypatch.setattr(settings, "supertonic_enabled", supertonic)
-    body = {"text": "مرحبا", "language": "ar", "provider": "local"}
-    response = api.post("/api/v1/speech/synthesis", json=body)
-    assert response.status_code == 200
-    assert response.content == b"espeak-wave"
 
 
 @pytest.mark.parametrize("path", ["/api/v1/speech/stream", "/api/v1/speech/synthesis"])
 def test_private_text_is_read_as_written(client, engine, monkeypatch, path):
     # A contact's message is not an assistant answer, so it is never replaced.
     api, _ = client
-    private_gemini(monkeypatch)
     body = {"text": "Get home safe.", "language": "en", "provider": "local"}
     assert api.post(path, json=body).status_code == 200
     assert [call[0] for call in engine.calls] == ["Get home safe."]
+
+
+def test_warmup_initializes_the_real_voice_path_without_caching_private_audio(engine):
+    supertonic_speech.warmup()
+    assert engine.calls == [("Hello.", "F1", 8, "en")]
+    assert not supertonic_speech._cache

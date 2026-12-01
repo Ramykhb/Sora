@@ -4,7 +4,7 @@ import { usePreferences } from '@/providers/preferences';
 import { SoraHero, SoraLogo } from './brand';
 import { Icon, Label, Page, Primary, Tap } from './sora-ui';
 const slides = [
-  { icon: 'eye-outline', title: 'Your world, spoken clearly.', copy: 'Meet Sora. Describe your surroundings, read text, and ask questions with your voice.' },
+  { icon: 'eye-outline', title: 'Your world, spoken clearly.', copy: 'Meet Sora. Say Hey Sora, then ask about your surroundings or request text reading.' },
   { icon: 'camera-outline', title: 'A little more clarity. Anywhere.', copy: 'Point your camera and hear what is around you. Start live assistance with one simple tap.' },
   { icon: 'reader-outline', title: 'Every detail. In your own words.', copy: 'Listen to printed text, ask about a scene, and revisit your saved moments when you need them.' },
 ] as const;

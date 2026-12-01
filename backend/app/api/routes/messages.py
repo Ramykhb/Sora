@@ -1,4 +1,4 @@
-"""Messages between accepted contacts. Only the two members can reach them; administrators cannot."""
+"""Account dashboard/mobile messages, with legacy approved-contact compatibility."""
 
 import asyncio
 from datetime import timedelta
@@ -19,6 +19,7 @@ from app.db.session import SessionFactory
 from app.message_schemas import InboxOut, MessageOut
 from app.schemas import Language
 from app.services.message_language import detect_language
+from app.services.account_messages import ClientSide, account_channel, is_account_channel
 from app.services.storage.object_store import get_image, put_image
 
 router = APIRouter()
@@ -26,8 +27,10 @@ MAX_TEXT = 1000
 AUDIO_TYPES = {"audio/mp4", "audio/m4a", "audio/x-m4a", "audio/webm", "audio/wav"}
 
 
-async def accepted_contact(db, contact_id: UUID, user_id: UUID) -> Contact:
+async def accepted_contact(db, contact_id: UUID, user_id: UUID, side=None) -> Contact:
     contact = await member_contact(db, contact_id, user_id)
+    if bool(side) != is_account_channel(contact):
+        raise HTTPException(404, "Conversation not found")
     if contact.status != "accepted":
         raise HTTPException(403, "This contact request has not been approved")
     return contact
@@ -49,7 +52,7 @@ async def sent_before(db, sender_id: UUID, client_id: UUID) -> Message | None:
     ))
 
 
-async def messages_out(db, rows, user_id: UUID) -> list[MessageOut]:
+async def messages_out(db, rows, user_id: UUID, side=None) -> list[MessageOut]:
     contacts = {
         contact.id: contact
         for contact in await db.scalars(
@@ -61,8 +64,9 @@ async def messages_out(db, rows, user_id: UUID) -> list[MessageOut]:
     )).all())
     result = []
     for row in rows:
-        outgoing = row.sender_id == user_id
         contact = contacts[row.contact_id]
+        paired = is_account_channel(contact)
+        outgoing = row.sender_client == side if paired else row.sender_id == user_id
         nickname = "" if outgoing else (
             contact.requester_nickname
             if contact.requester_id == user_id else contact.recipient_nickname
@@ -71,7 +75,8 @@ async def messages_out(db, rows, user_id: UUID) -> list[MessageOut]:
             id=row.id,
             contact_id=row.contact_id,
             sender_id=row.sender_id,
-            sender_name=nickname or names[row.sender_id],
+            sender_name=("Dashboard" if row.sender_client == "dashboard" else "Mobile")
+            if paired else nickname or names[row.sender_id],
             text=row.text,
             language=row.language,
             has_audio=row.audio_key is not None,
@@ -83,11 +88,11 @@ async def messages_out(db, rows, user_id: UUID) -> list[MessageOut]:
     return result
 
 
-async def repeated_send(db, row: Message, contact_id: UUID, user_id: UUID) -> MessageOut:
+async def repeated_send(db, row: Message, contact_id: UUID, user_id: UUID, side=None) -> MessageOut:
     # Answering with another contact's message would report a delivery that never happened.
-    if row.contact_id != contact_id:
+    if row.contact_id != contact_id or row.sender_client != side:
         raise HTTPException(409, "This message ID was already used for another contact")
-    return (await messages_out(db, [row], user_id))[0]
+    return (await messages_out(db, [row], user_id, side))[0]
 
 
 @router.get("/contacts/{contact_id}/messages", response_model=list[MessageOut])
@@ -95,10 +100,11 @@ async def list_messages(
     contact_id: UUID,
     limit: int = Query(100, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    side: ClientSide = None,
     user: User = Depends(current_user),
 ):
     async with SessionFactory() as db:
-        await accepted_contact(db, contact_id, user.id)
+        await accepted_contact(db, contact_id, user.id, side)
         newest = (await db.scalars(
             select(Message)
             .where(Message.contact_id == contact_id, Message.expires_at > now())
@@ -106,7 +112,7 @@ async def list_messages(
             .limit(limit)
             .offset(offset)
         )).all()
-        return await messages_out(db, newest[::-1], user.id)
+        return await messages_out(db, newest[::-1], user.id, side)
 
 
 @router.post("/contacts/{contact_id}/messages", status_code=201, response_model=MessageOut)
@@ -116,16 +122,17 @@ async def send_message(
     text: str = Form(""),
     language: Language | None = Form(None),
     audio: UploadFile | None = File(None),
+    side: ClientSide = None,
     user: User = Depends(current_user),
 ):
     async with SessionFactory() as db:
-        contact = await accepted_contact(db, contact_id, user.id)
+        contact = await accepted_contact(db, contact_id, user.id, side)
         other = (
             contact.recipient_id if contact.requester_id == user.id else contact.requester_id
         )
         earlier = await sent_before(db, user.id, client_id)
         if earlier is not None:
-            return await repeated_send(db, earlier, contact_id, user.id)
+            return await repeated_send(db, earlier, contact_id, user.id, side)
 
         text = text.strip()
         if len(text) > MAX_TEXT:
@@ -149,6 +156,7 @@ async def send_message(
             id=message_id,
             contact_id=contact_id,
             sender_id=user.id,
+            sender_client=side,
             recipient_id=other,
             client_id=client_id,
             text=text,
@@ -166,6 +174,7 @@ async def send_message(
                 Message.recipient_id == user.id,
                 Message.heard_at.is_not(None),
                 Message.replied_at.is_(None),
+                *([Message.sender_client != side] if side else []),
             ).values(replied_at=sent_at))
             db.add(row)
             await db.commit()
@@ -175,57 +184,63 @@ async def send_message(
             earlier = await sent_before(db, user.id, client_id)
             if earlier is None:
                 raise HTTPException(404, "Contact not found") from None
-            return await repeated_send(db, earlier, contact_id, user.id)
-        return (await messages_out(db, [row], user.id))[0]
+            return await repeated_send(db, earlier, contact_id, user.id, side)
+        return (await messages_out(db, [row], user.id, side))[0]
 
 
 @router.get("/messages/inbox", response_model=InboxOut)
-async def inbox(user: User = Depends(current_user)):
+async def inbox(side: ClientSide = None, user: User = Depends(current_user)):
     async with SessionFactory() as db:
-        contacts = (await db.scalars(
-            select(Contact)
-            .where(or_(
-                Contact.recipient_id == user.id,
-                (Contact.requester_id == user.id) & (Contact.status == "accepted"),
-            ))
-            .order_by(Contact.created_at, Contact.id)
-        )).all()
+        if side:
+            contacts = [await account_channel(db, user.id)]
+        else:
+            # Older clients keep their original approved-contact conversations.
+            contacts = (await db.scalars(
+                select(Contact).where(
+                    Contact.requester_id != Contact.recipient_id,
+                    or_(Contact.recipient_id == user.id,
+                        (Contact.requester_id == user.id) & (Contact.status == "accepted")),
+                ).order_by(Contact.created_at, Contact.id)
+            )).all()
         waiting = (await db.scalars(
-            select(Message)
-            .where(
+            select(Message).where(
+                Message.contact_id.in_([contact.id for contact in contacts]),
                 Message.recipient_id == user.id,
-                Message.replied_at.is_(None),
-                Message.expires_at > now(),
-            )
-            .order_by(Message.created_at, Message.id)
+                Message.replied_at.is_(None), Message.expires_at > now(),
+                *([Message.sender_client != side] if side else []),
+            ).order_by(Message.created_at, Message.id)
         )).all()
-        people = await contacts_out(db, contacts, user.id)
+        people = await contacts_out(db, contacts, user.id, side)
         return InboxOut(
             requests=[person for person in people if person.status == "pending"],
             contacts=[person for person in people if person.status == "accepted"],
-            messages=await messages_out(db, waiting, user.id),
+            messages=await messages_out(db, waiting, user.id, side),
         )
 
 
 @router.post("/messages/{message_id}/heard", response_model=MessageOut)
-async def mark_heard(message_id: UUID, user: User = Depends(current_user)):
+async def mark_heard(message_id: UUID, side: ClientSide = None, user: User = Depends(current_user)):
     async with SessionFactory() as db:
         row = await member_message(db, message_id, Message.recipient_id == user.id)
+        await accepted_contact(db, row.contact_id, user.id, side)
+        if side and row.sender_client == side:
+            raise HTTPException(404, "Incoming message not found")
         # Conditional, so that the first time survives repeated and concurrent calls.
         await db.execute(update(Message).where(
             Message.id == message_id, Message.heard_at.is_(None),
         ).values(heard_at=now()))
         await db.commit()
         await db.refresh(row)
-        return (await messages_out(db, [row], user.id))[0]
+        return (await messages_out(db, [row], user.id, side))[0]
 
 
 @router.get("/messages/{message_id}/audio")
-async def message_audio(message_id: UUID, user: User = Depends(current_user)):
+async def message_audio(message_id: UUID, side: ClientSide = None, user: User = Depends(current_user)):
     async with SessionFactory() as db:
         row = await member_message(
             db, message_id, Message.sender_id == user.id, Message.recipient_id == user.id,
         )
+        await accepted_contact(db, row.contact_id, user.id, side)
     if row.audio_key is None:
         raise HTTPException(404, "This message has no recording")
     content = await asyncio.to_thread(get_image, row.audio_key)

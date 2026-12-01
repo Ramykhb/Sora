@@ -105,11 +105,6 @@ class Settings(BaseSettings):
     supertonic_voice: str = Field(default="F1", pattern=r"^[FM][1-5]$")
     supertonic_steps: int = Field(default=8, ge=5, le=12)
     supertonic_threads: int = Field(default=0, ge=0, le=64)  # 0: up to six CPU threads.
-    gemini_tts_enabled: bool = False
-    gemini_tts_model: str = "gemini-3.8-flash-lite-tts"
-    gemini_tts_fallback_model: str = "gemini-3.8-flash-tts"
-    gemini_tts_voice: str = "Aoede"
-    gemini_tts_timeout_seconds: float = Field(default=20, ge=1, le=60)
     google_place_api_key: SecretStr = SecretStr("")
     google_routes_api_key: SecretStr = SecretStr("")
     routes_timeout_seconds: float = Field(default=8, ge=1, le=20)
@@ -143,7 +138,6 @@ class Settings(BaseSettings):
     paddle_ocr_python: str = ""
     ocr_threads: int = Field(default=2, ge=1, le=8)
     ocr_max_regions: int = Field(default=64, ge=1, le=256)
-    espeak_binary: str = "espeak-ng"
     alert_cooldown_seconds: int = 30
     ice_servers: list[dict] = []
     turn_public_host: str = ""

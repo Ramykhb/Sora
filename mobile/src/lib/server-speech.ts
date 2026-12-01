@@ -41,7 +41,8 @@ export const serverSpeech = {
     let queued = 0;
     let resolveStart: (handled: boolean) => void = () => {};
     const start = new Promise<boolean>(resolve => { resolveStart = resolve; });
-    const startupTimer = setTimeout(() => fail(new Error('Speech startup timed out')), 8000);
+    // Allow a cold Supertonic process to load without selecting another voice.
+    const startupTimer = setTimeout(() => fail(new Error('Supertonic startup timed out')), 20000);
     // Long answers are generated sentence by sentence, so only a stalled stream times out.
     let networkTimer: ReturnType<typeof setTimeout>;
     const awaitNetwork = () => {
@@ -101,7 +102,7 @@ export const serverSpeech = {
       try {
         const response = await api.response('/speech/stream', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          // "local" keeps private text on the server's own voices, away from cloud models.
+          // The legacy "local" flag marks private text to read as written; all speech uses Supertonic.
           body: JSON.stringify({ text, language, ...(isPrivate ? { provider: 'local' } : {}) }), signal: controller.signal,
         }, streamingFetch);
         if (settled || current !== generation) return;

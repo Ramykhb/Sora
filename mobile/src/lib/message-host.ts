@@ -1,5 +1,6 @@
 // Keeps the message flow fed while the app is open: the inbox poll, and the contact names
 // that help the speech recognizer. Device-free, so that it can be tested.
+import { DASHBOARD_NAMES } from './message-intent';
 import type { Inbox } from './api';
 import { MessageFlow, type FlowDriver } from './message-flow';
 
@@ -66,7 +67,7 @@ export function contactNames(inbox: Inbox): string[] {
   for (const contact of inbox.contacts) {
     if (contact.status !== 'accepted') continue;
     const full = contact.display_name.trim();
-    for (const name of [contact.nickname.trim(), full, full.split(/\s+/)[0]]) if (name) names.add(name);
+    for (const name of [contact.nickname.trim(), full, full.split(/\s+/)[0], ...(full === 'Dashboard' ? DASHBOARD_NAMES : [])]) if (name) names.add(name);
   }
   return [...names].slice(0, MAX_NAMES);
 }

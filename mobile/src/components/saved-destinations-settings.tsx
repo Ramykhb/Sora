@@ -54,7 +54,7 @@ function SavedDestinationsForm() {
       const value = await api.request<SavedDestination>(editingId ? `/destinations/${editingId}` : '/destinations', editingId ? 'PUT' : 'POST', body);
       if (!currentAccount()) return;
       setDestinations(previous => [...previous.filter(item => item.id !== value.id), value].sort((a, b) => a.nickname.localeCompare(b.nickname)));
-      resetForm(); setMessage(`Saved “${value.nickname}”. Say “route ${value.nickname}” to get walking directions.`);
+      resetForm(); setMessage(`Saved “${value.nickname}”. Say “Hey Sora, route ${value.nickname}” to get walking directions.`);
     });
   }
   async function fillCurrentLocation() {
@@ -85,7 +85,7 @@ function SavedDestinationsForm() {
   }
   return <Card style={{ gap: 14 }}>
     <Label bold>Saved destinations</Label>
-    <Label muted size={12}>Save a nickname and coordinates for each place, such as home, university, or your favorite restaurant. Say “route home” or “route to university”.</Label>
+    <Label muted size={12}>Save a nickname and coordinates for each place, such as home, university, or your favorite restaurant. Say “Hey Sora, route home” or “Hey Sora, route to university”.</Label>
     <Label bold size={13}>{editingId ? 'Edit destination' : 'Add a destination'}</Label>
     <Field accessibilityLabel="Destination nickname" placeholder="Nickname, e.g. home" value={nickname} maxLength={80} onChangeText={setNickname} editable={!busy && !loading} autoCorrect={false} />
     <Field accessibilityLabel="Destination latitude" placeholder="Latitude (-90 to 90)" value={latitude} onChangeText={setLatitude} editable={!busy && !loading} keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'default'} autoCapitalize="none" autoCorrect={false} maxLength={32} />

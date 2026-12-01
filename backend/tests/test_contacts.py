@@ -215,6 +215,14 @@ def test_migration_matches_models_and_downgrades(tmp_path):
         connection.execute(text("CREATE TABLE users (id CHAR(32) PRIMARY KEY)"))
         migration.op = Operations(MigrationContext.configure(connection))
         migration.upgrade()
+        side_spec = importlib.util.spec_from_file_location(
+            "account_message_migration", path.with_name("0014_account_messages.py"),
+        )
+        side_migration = importlib.util.module_from_spec(side_spec)
+        side_spec.loader.exec_module(side_migration)
+        assert side_migration.down_revision == "0013_sora_watch"
+        side_migration.op = Operations(MigrationContext.configure(connection))
+        side_migration.upgrade()
         schema = inspect(connection)
         for name in ("contacts", "messages"):
             table = Base.metadata.tables[name]
@@ -236,6 +244,7 @@ def test_migration_matches_models_and_downgrades(tmp_path):
             for item in schema.get_unique_constraints(name)
         }
         assert uniques == {("pair_key",), ("sender_id", "client_id")}
+        side_migration.downgrade()
         migration.downgrade()
         assert inspect(connection).get_table_names() == ["users"]
     engine.dispose()

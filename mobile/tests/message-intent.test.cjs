@@ -159,3 +159,11 @@ test('English phrases follow the agreed wording', () => {
 test('names are inserted literally', () => {
   assert.equal(messageText('sent', 'en', { name: '$& {count}' }), 'Your message was sent to $& {count}.');
 });
+
+test('the automatic dashboard recipient matches English, French and Arabic names', () => {
+  const dashboard = { display_name: 'Dashboard', nickname: '' };
+  for (const name of ['Dashboard', 'tableau de bord', 'داشبورد', 'لوحة التحكم', 'لداشبورد']) {
+    assert.deepEqual(matchContacts(name, [dashboard]), [dashboard], name);
+  }
+  assert.deepEqual(matchContacts('Sam', [dashboard]), []);
+});

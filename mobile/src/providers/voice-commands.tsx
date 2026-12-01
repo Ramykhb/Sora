@@ -4,11 +4,11 @@ import { requireOptionalNativeModule } from 'expo';
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
 import type { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
-import { guidedSearchAction, isWatchManagement, voiceAudioGate, voiceInput, type StreamCommand } from '@/lib/voice-commands';
+import { guidedSearchAction, hasSORAWakeWord, isWatchManagement, parse, stripSORAWakeWord, voiceAudioGate, voiceInput, type StreamCommand } from '@/lib/voice-commands';
 import { GuidedDelivery, unavailableSearch, type GuidedCommandResult, type GuidedSearch } from '@/lib/guided-search';
 import { WatchDelivery } from '@/lib/watch-delivery';
 import type { Answer, WatchNotice } from '@/lib/api';
-import { composeTarget, messageQuery, yesNo } from '@/lib/message-intent';
+import { composeTarget, isCancel, messageQuery, yesNo } from '@/lib/message-intent';
 import { useMessageFlow } from '@/hooks/use-message-flow';
 import { shareSOSLocation } from '@/lib/emergency';
 import { voiceLevel } from '@/lib/voice-level';
@@ -309,9 +309,13 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     let failures = 0;
     let interrupting = false;
     let utterancePlayback: string[] = [];
+    let utterancePromptOverlap = false;
     let utteranceTimer: ReturnType<typeof setTimeout> | undefined;
     let levelTimer: ReturnType<typeof setTimeout> | undefined;
-    const listeningStatus = 'Listening. Ask a question, or say “Hey Sora” for an app command.';
+    const protectedListening = preferences.wakeWordRequired !== false;
+    const listeningStatus = protectedListening
+      ? 'Listening for Hey Sora. Say “Hey Sora” followed by your question or command.'
+      : 'Listening. Ask a question, or say “Hey Sora” for an app command.';
     function stillHere(target: QuestionTarget) {
       return questionTarget.current === target && questionsEnabled.current && !streamPaused.current && AppState.currentState === 'active';
     }
@@ -391,7 +395,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
       } catch { fail('Voice listening could not start. Retry voice commands in Preferences.'); }
     }
     const subscriptions = [
-      recognizer.addListener('start', () => { recognizerReady.current = true; voiceLevel.setListening(true); voiceAudioGate.setRecognitionState('ready'); utterancePlayback = []; if (!disposed) setStatus(listeningStatus); }),
+      recognizer.addListener('start', () => { recognizerReady.current = true; voiceLevel.setListening(true); voiceAudioGate.setRecognitionState('ready'); utterancePlayback = []; utterancePromptOverlap = false; if (!disposed) setStatus(listeningStatus); }),
       recognizer.addListener('volumechange', event => {
         if (disposed || AppState.currentState !== 'active' || voiceAudioGate.paused || blocked.current) return;
         voiceLevel.update(event.value);
@@ -408,7 +412,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         // Only repair a recognized wake-prefixed but unmatched command. A normal
         // question or speaker echo must never turn into an alternative command, and
         // neither must a message request or answer that starts with Sora's name.
-        if (event.isFinal && primary?.kind === 'command' && !primary.action && composeTarget(transcript) === null && messageQuery(transcript) === null && !(flow.active && yesNo(transcript))) {
+        if (event.isFinal && (!protectedListening || /^(?:start|pause|resume|stop|turn|demarre|commence|lance|mets|reprends|arrete|active|desactive|ابدا|بلش|شغل|اوقف|وقف|استانف|تابع)(?: |$)/.test(parse(transcript).words)) && primary?.kind === 'command' && !primary.action && composeTarget(transcript) === null && messageQuery(transcript) === null && !(flow.active && yesNo(transcript))) {
           for (const result of event.results.slice(1)) {
             const candidate = voiceAudioGate.userTranscript(result.transcript, utterancePlayback);
             const input = voiceInput(candidate);
@@ -418,18 +422,46 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
             }
           }
         }
-        if (event.isFinal) { utterancePlayback = []; utterance.current = false; }
+        const promptInProgress = flow.active && !flow.awaitingAnswer;
+        const overlappedPrompt = utterancePromptOverlap || voiceAudioGate.playing || promptInProgress;
+        if (!event.isFinal && (voiceAudioGate.playing || promptInProgress)) utterancePromptOverlap = true;
+        if (event.isFinal) { utterancePlayback = []; utterance.current = false; utterancePromptOverlap = false; }
         if (!transcript) return;
-        quietSince.current = Date.now();
-        if (!event.isFinal) utterance.current = true;
         const heard = voiceInput(transcript);
         const appCommand = heard?.kind === 'command' && !!heard.action;
+        const addressed = hasSORAWakeWord(transcript);
+        const directControl = heard?.kind === 'command'
+          && (heard.action === 'stop-speaking' || heard.action === 'send-sos-location');
+        const answer = yesNo(transcript);
+        const dialogueAnswer = flow.awaitingAnswer && !voiceAudioGate.playing && !overlappedPrompt && !!answer;
+        const dialogueCancel = flow.active && isCancel(transcript);
+        if (protectedListening && ((!addressed && !directControl && !dialogueAnswer && !dialogueCancel)
+            || (flow.active && answer && !dialogueAnswer))) {
+          // Ambient speech neither cuts playback off, extends a dialogue, nor becomes a question.
+          // Still finalize native cumulative recognition after a pause so background words
+          // do not stay attached to the next deliberate wake phrase.
+          if (!event.isFinal) utteranceTimer = setTimeout(() => {
+            if (!disposed && !voiceAudioGate.paused) recognizer.stop();
+          }, 1200);
+          return;
+        }
+        // A wake phrase by itself does not open an unattended listening window in a crowd.
+        if (protectedListening && addressed && !stripSORAWakeWord(transcript)) {
+          if (event.isFinal) setStatus(listeningStatus);
+          return;
+        }
+        const inputKey = transcript.toLocaleLowerCase().replace(/\s+/g, ' ');
+        // A repeated final result must not stop the answer that the first result just started.
+        if (protectedListening && event.isFinal && lastInput.current.text === inputKey
+            && Date.now() - lastInput.current.time < 2000) return;
+        quietSince.current = Date.now();
+        if (!event.isFinal) utterance.current = true;
         const guided = guidedSearchAction(transcript);
         // A misheard echo of the message being read must not cut the reading off, and
         // during the countdown only an app command may stop it.
-        if (voiceAudioGate.playing && !interrupting && !flow.isEcho(transcript) && !guided && (flow.replying !== 'record' || appCommand)) {
-          // Interrupt on the first user partial result; do not wait for a final question.
-          // Keep recognition running so the rest of that utterance is still captured.
+        if (voiceAudioGate.playing && !interrupting && (!protectedListening || event.isFinal) && !flow.isEcho(transcript) && !guided && (flow.replying !== 'record' || appCommand || dialogueCancel)) {
+          // Protected listening waits for a complete, deliberately addressed utterance.
+          // Recognition remains active while speech is stopped.
           interrupting = true;
           void speech.stop().catch(() => {}).finally(() => { interrupting = false; });
         }
@@ -443,13 +475,21 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
           }, 1200);
           return;
         }
-        const input = voiceInput(transcript);
+        let input = voiceInput(transcript);
         if (!input) return;
-        const key = transcript.toLocaleLowerCase().replace(/\s+/g, ' ');
+        if (protectedListening && addressed && input.kind === 'command' && !input.action) {
+          input = { kind: 'question', question: stripSORAWakeWord(transcript) };
+        }
+        const key = inputKey;
         if (lastInput.current.text === key && Date.now() - lastInput.current.time < 2000) return;
         lastInput.current = { text: key, time: Date.now() };
         // Reset cumulative transcripts before listening for the next utterance.
         recognizer.abort();
+        if (protectedListening && dialogueCancel) {
+          flow.stop();
+          void speech.stop().catch(() => {});
+          return;
+        }
         // Message answers, queries and new messages, also those starting with Sora's name,
         // go to the message flow first. SOS and mute are never swallowed by a reply: a reply
         // being counted down or recorded ends first, so nothing half-recorded is sent, while
@@ -538,7 +578,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
             const enabled = input.action === 'start-listening';
             setQuestionListening(enabled);
             void speech.answer(voiceText(enabled
-              ? streamPaused.current ? 'listeningOnPausedStream' : 'listeningOn'
+              ? streamPaused.current ? 'listeningOnPausedStream' : protectedListening ? 'listeningProtected' : 'listeningOn'
               : 'listeningOff', language), speechLanguage(language));
           } else if (input.action === 'start-stream') router.navigate({ pathname: '/camera', params: { mode: 'live', voiceStart: String(Date.now()) } });
           else if (input.action) void controlStream(input.action);
@@ -551,7 +591,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
       recognizer.addListener('error', event => {
         recognizerReady.current = false; utterance.current = false;
         clearTimeout(levelTimer); voiceLevel.setListening(false);
-        utterancePlayback = [];
+        utterancePlayback = []; utterancePromptOverlap = false;
         clearTimeout(utteranceTimer);
         if (disposed || event.error === 'aborted' || event.error === 'no-speech') return;
         failures++;
@@ -563,7 +603,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         recognizerReady.current = false; utterance.current = false;
         clearTimeout(levelTimer); voiceLevel.setListening(false);
         voiceAudioGate.setRecognitionState(disposed || blocked.current ? 'off' : 'starting');
-        utterancePlayback = [];
+        utterancePlayback = []; utterancePromptOverlap = false;
         clearTimeout(utteranceTimer);
         if (!disposed && !blocked.current) { clearTimeout(timer); timer = setTimeout(start, Math.min(500 * 2 ** failures, 5000)); }
       }),
@@ -579,7 +619,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
       } catch { if (!disposed) fail('Unable to enable voice listening. Retry in Preferences.'); }
     })();
     return () => { disposed = true; recognizerReady.current = false; utterance.current = false; clearTimeout(levelTimer); voiceLevel.setListening(false); voiceAudioGate.setRecognitionState('off'); clearTimeout(timer); clearTimeout(utteranceTimer); subscriptions.forEach(sub => sub.remove()); recognizer.abort(); };
-  }, [api, ready, tokens, preferences.onboarded, preferences.voiceCommands, recognizer, foreground, paused, attempt, cancelQuestions, refreshStreamState, setQuestionListening, update, language, flow, audioIdle, userId, serverUrl]);
+  }, [api, ready, tokens, preferences.onboarded, preferences.voiceCommands, preferences.wakeWordRequired, recognizer, foreground, paused, attempt, cancelQuestions, refreshStreamState, setQuestionListening, update, language, flow, audioIdle, userId, serverUrl]);
   const displayStatus = !ready || !tokens || !preferences.onboarded || !preferences.voiceCommands ? 'Voice commands are off.' : !recognizer ? Platform.OS === 'web' ? 'Voice commands are available in the mobile app.' : 'Install a new development build to enable Hey Sora voice commands.' : !foreground ? 'Voice listening pauses while SORA is in the background.' : paused ? 'Voice listening paused for audio.' : messageStatus ? messageStatus : commandsOnlyForStream ? 'Stream paused. Playback and Hey Sora commands are active.' : !preferences.handsFreeQuestions ? 'Playback and Hey Sora commands are active. Say “Hey Sora, start listening” for questions.' : thinking ? 'Thinking about your question…' : status;
   return <Context.Provider value={{ status: displayStatus, registerQuestions, registerStream, refreshStreamState, setQuestionListening, registerSearch, offerSearch, offerFeedback, retry: () => { blocked.current = false; setAttempt(value => value + 1); } }}>{children}</Context.Provider>;
 }

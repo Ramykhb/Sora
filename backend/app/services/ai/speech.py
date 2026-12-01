@@ -1,7 +1,5 @@
 from functools import lru_cache
 from io import BytesIO
-import shutil
-import subprocess
 import threading
 from app.core.config import settings
 from app.core.errors import BackendError
@@ -76,41 +74,16 @@ def transcribe(content: bytes, language: str | None = None) -> tuple[str, str]:
         ) from exc
 
 
-def synthesize(
-    text: str, language: str, fast: bool = False, owner: str = "", private: bool = False
-) -> bytes:
-    """Speak with Supertonic; urgent warnings pass fast=True to skip its generation time.
-
-    Private text is a person's message: it is read as written and never sent to a cloud voice.
-    """
+def synthesize(text: str, language: str, owner: str = "", private: bool = False) -> bytes:
+    """Generate speech exclusively with the server's Supertonic engine."""
     if language not in {"en", "fr", "ar"}:
         raise BackendError("Unsupported speech language", 422, "language_unsupported")
+    if not settings.supertonic_enabled:
+        raise BackendError("Supertonic speech is not enabled", 503, "tts_unavailable")
     from app.services.ai.safety import UNKNOWN, blocked_text
+    from app.services.ai import supertonic_speech
 
+    # A person's private message is read as written; this filter is for assistant answers.
     if not private and blocked_text(text):
         text = UNKNOWN[language]
-    if settings.supertonic_enabled and not fast:
-        from app.services.ai import supertonic_speech
-
-        try:
-            return supertonic_speech.synthesize(text, language, owner)
-        except BackendError:
-            pass  # Already logged; continue with the previous voices.
-    if language == "ar" and settings.gemini_tts_enabled and not private:
-        from app.services.ai.gemini_speech import synthesize_arabic
-
-        return synthesize_arabic(text)
-    binary = shutil.which(settings.espeak_binary)
-    if not binary:
-        raise BackendError("eSpeak NG is not installed", 503, "tts_unavailable")
-    try:
-        result = subprocess.run(
-            [binary, "--stdout", "--stdin", "-v", language, "-s", "175" if language == "ar" else "155"],
-            input=text.encode("utf-8"),
-            capture_output=True,
-            check=True,
-            timeout=20,
-        )
-        return result.stdout
-    except (subprocess.SubprocessError, OSError) as exc:
-        raise BackendError("Speech synthesis failed", 503, "tts_unavailable") from exc
+    return supertonic_speech.synthesize(text, language, owner)

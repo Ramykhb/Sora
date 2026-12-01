@@ -1,7 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
-import shutil
 from time import perf_counter
 from uuid import uuid4
 import httpx
@@ -61,6 +60,14 @@ async def lifespan(app):
             logging.getLogger("uvicorn.error").info("OCR engine ready: PaddleOCR (local CPU)")
         except BackendError:
             logger.exception("PaddleOCR warmup failed")
+    if settings.supertonic_enabled:
+        from app.services.ai import supertonic_speech
+
+        try:
+            await asyncio.to_thread(supertonic_speech.warmup)
+            logging.getLogger("uvicorn.error").info("Speech engine ready: Supertonic (local CPU)")
+        except BackendError:
+            logger.exception("Supertonic warmup failed")
     tasks = [
         asyncio.create_task(retention_loop()), asyncio.create_task(streams.reap_idle()),
         asyncio.create_task(enrichment_loop()),
@@ -82,7 +89,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Message-Client"],
     expose_headers=["X-Request-ID", "X-Response-Time-Ms"],
 )
 app.include_router(auth_router, prefix=settings.api_prefix)
@@ -187,7 +194,7 @@ async def ready():
 
         components["tts"] = "ready" if supertonic_speech.ready() else "weights_or_runtime_missing"
     else:
-        components["tts"] = "ready" if shutil.which(settings.espeak_binary) else "binary_missing"
+        components["tts"] = "disabled"
     from pathlib import Path
 
     components["detector"] = "ready" if Path(settings.yolo_model).is_file() else "weights_missing"

@@ -7,7 +7,9 @@ export type PlaybackCommand = 'repeat-answer' | 'repeat-directions' | 'next-step
 export type VoiceCommand = 'start-stream' | StreamCommand | PlaybackCommand | 'stop-listening' | 'start-listening' | 'mute' | 'unmute' | 'send-sos-location';
 const ARABIC_MARKS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 // "Hey Sora", "Hé Sora", "يا سورا" and common recognizer spellings of them.
-const WAKE = /^(?:hey|he|hay|hi|اي|يا|هي|هيا|هاي)\s*(?:sora|sara|sarah|sorra|saura|zora|so ra|[سص]ور[ايه]|سار[اه])(?=\s|$)/;
+// Repair "hey saw that" only before a full alert-request prefix, so ordinary
+// conversation containing "saw that" does not become an addressed question.
+const WAKE = /^(?:(?:hey|he|hay|hi|اي|يا|هي|هيا|هاي)\s*(?:sora|sara|sarah|sorra|saura|zora|so ra|[سص]ور[ايه]|سار[اه])|(?:hey|he|hay)\s*(?:sorta|so|saw that|saw the)(?= (?:(?:alert|notify|tell|warn) me|let me know) (?:when|if|whenever|once|on|upon)\b))(?=\s|$)/;
 const PLEASE = '(?: please| s il te plait| s il vous plait| من فضلك| لو سمحت)?';
 const at = (body: string) => new RegExp(`^(?:${body})${PLEASE}$`);
 export function normalize(transcript: string) {
@@ -29,6 +31,16 @@ export function parse(transcript: string) {
   return { wake, words: wake ? words.replace(WAKE, '').trim() : words };
 }
 export function hasSORAWakeWord(transcript: string) { return WAKE.test(normalize(transcript)); }
+
+// Remove only the addressed prefix; retain punctuation, case and Arabic marks in the question.
+export function stripSORAWakeWord(transcript: string) {
+  const match = normalize(transcript).match(WAKE);
+  if (!match) return transcript.trim();
+  const count = match[0].trim().split(/\s+/).length;
+  const words = [...transcript.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
+  const last = words[count - 1];
+  return last ? transcript.slice(last.index + last[0].length).replace(/^[\s,،:;.!?؟-]+/u, '').trim() : '';
+}
 
 // The server interprets commands. These prefixes only route explicit speech
 // past the wake-word dispatcher and protect the messaging dialogue.

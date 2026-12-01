@@ -91,3 +91,19 @@ test('System appearance follows operating-system changes', async () => {
   app.setSystem('light');
   assert.equal(app.render().props.value.colors.background, '#F5F3FA');
 });
+
+test('wake protection is enabled for new installs and existing preferences without the setting', async () => {
+  for (const saved of [null, JSON.stringify({ handsFreeQuestions: true, speak: false, speechDefaultsVersion: 1 })]) {
+    const app = renderPreferences(saved);
+    app.render(); app.flushEffects();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(app.render().props.value.preferences.wakeWordRequired, true);
+  }
+});
+
+test('an explicit quiet-room opt-out is preserved', async () => {
+  const app = renderPreferences(JSON.stringify({ wakeWordRequired: false }));
+  app.render(); app.flushEffects();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.render().props.value.preferences.wakeWordRequired, false);
+});

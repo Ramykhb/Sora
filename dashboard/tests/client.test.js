@@ -207,3 +207,17 @@ test('event socket authenticates with its first message and never sends tokens i
     assert.equal(events[0].question.id, 'q1');
   } finally { close(); }
 });
+
+test('dashboard messages identify their side on reads and multipart sends', async () => {
+  const api = new ApiClient('https://sora.test');
+  api.setTokens(pair());
+  const calls = [];
+  globalThis.fetch = async (_url, init) => { calls.push(init); return json([]); };
+  await api.request('/contacts');
+  await api.upload('/contacts/paired/messages', new FormData());
+  for (const init of calls) {
+    assert.equal(init.headers['X-Message-Client'], 'dashboard');
+    assert.equal(init.headers.Authorization, 'Bearer access');
+  }
+  assert.equal(calls[1].headers['Content-Type'], undefined);
+});

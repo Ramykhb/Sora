@@ -403,3 +403,17 @@ test('persistent heartbeat failures are bounded and closed connections stop imme
   assert.equal(errors.length, 2);
   close();
 });
+
+test('message requests and uploads identify the mobile side after authentication', async () => {
+  const api = new ApiClient('https://sora.test', async () => {});
+  await api.setTokens(pair());
+  const calls = [];
+  global.fetch = async (_url, init) => { calls.push(init); return json([]); };
+  await api.request('/messages/inbox');
+  await api.upload('/contacts/paired/messages', new FormData());
+  for (const init of calls) {
+    assert.equal(init.headers['X-Message-Client'], 'mobile');
+    assert.equal(init.headers.Authorization, 'Bearer access');
+  }
+  assert.equal(calls[1].headers['Content-Type'], undefined, 'multipart boundary belongs to fetch');
+});

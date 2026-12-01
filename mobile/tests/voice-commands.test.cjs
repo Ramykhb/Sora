@@ -5,7 +5,7 @@ const ts = require('typescript');
 const vm = require('node:vm');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
 const { VoiceLevelMeter } = require('../src/lib/voice-level.ts');
-const { guidedSearchAction, voiceCommand, voiceInput, isWatchManagement, VoiceAudioGate } = require('../src/lib/voice-commands.ts');
+const { guidedSearchAction, voiceCommand, voiceInput, isWatchManagement, hasSORAWakeWord, stripSORAWakeWord, parse, VoiceAudioGate } = require('../src/lib/voice-commands.ts');
 const { SpeechController } = require('../src/lib/speech-policy.ts');
 const { HostedFlow } = require('../src/lib/message-host.ts');
 
@@ -99,10 +99,12 @@ test('listening stays paused until every audio user releases it', () => {
 });
 
 const providerSource = ts.transpileModule(fs.readFileSync(require.resolve('../src/providers/voice-commands.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en', watchApi, vibration = false, guidance = true } = {}) {
+// Most legacy tests explicitly exercise the optional open-listening mode. Protected mode has
+// dedicated crowd, playback and dialogue tests below; real preferences default it on.
+function mount({ native = true, granted = true, permissionPromise, enabled = true, questionsEnabled = true, language = 'en', watchApi, vibration = false, guidance = true, wakeWordRequired = false } = {}) {
   const effects = [], cleanups = [], listeners = new Map(), navigation = [], starts = [], spoken = [], spokenLanguages = [], statuses = [], timers = new Map();
   const speaking = [], appListeners = [], events = [], announcements = [];
-  const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, language, vibration, guidance };
+  const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, wakeWordRequired, language, vibration, guidance };
   const preferenceUpdates = [];
   const sosCalls = [];
   const gate = new VoiceAudioGate();
@@ -162,7 +164,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
       if (name === './preferences') return { usePreferences: () => ({ preferences, update(value) { preferenceUpdates.push(value); Object.assign(preferences, value); } }) };
       if (name === '@/lib/emergency') return { shareSOSLocation: async () => { sosCalls.push(true); return 'Your location email was submitted to your SOS contact.'; } };
       if (name === '@/lib/voice-level') return { voiceLevel: meter };
-      if (name === '@/lib/voice-commands') return { voiceAudioGate: gate, voiceInput, isWatchManagement, guidedSearchAction };
+      if (name === '@/lib/voice-commands') return { voiceAudioGate: gate, voiceInput, isWatchManagement, guidedSearchAction, hasSORAWakeWord, stripSORAWakeWord, parse };
       if (name === '@/lib/guided-search') return require('../src/lib/guided-search.ts');
       if (name === '@/lib/watch-delivery') return require('../src/lib/watch-delivery.ts');
       if (name === '@/lib/message-intent') return require('../src/lib/message-intent.ts');
@@ -1674,7 +1676,7 @@ test('watch notices wait for an answer, yield to an urgent obstacle warning and 
   assert.equal(app.spoken.some(text => text.includes(api.row.message)), false);
   release();
   app.advance(5000); app.tick(); await flush();
-  assert.match(app.spoken.at(-1), /Camera observation from.*The door appeared open/);
+  assert.equal(app.spoken.at(-1), api.row.message);
   const protect = app.gate.playback(app.spoken.at(-1));
   final(app, 'The door appeared open'); await flush();
   protect();
@@ -1856,5 +1858,182 @@ test('common English wake misrecognitions accept commands without loosening the 
   }
   for (const phrase of ['Hey Sarahson start stream', 'Sarah start stream', 'I heard hey sora start stream']) {
     assert.equal(voiceCommand(phrase), null);
+  }
+});
+
+test('protected listening ignores conversation during and after TTS without submitting questions', async () => {
+  const app = await listening({ wakeWordRequired: true }), questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'Unused', language: 'en' }; });
+  const release = app.gate.playback('There is a chair ahead.');
+  const stops = app.speechStops, aborts = app.aborts;
+  for (const phrase of ['hello', 'what time is it', 'yes', 'read my messages', 'repeat that', 'help me find my keys']) {
+    partial(app, phrase); final(app, phrase);
+    await flush();
+  }
+  assert.equal(app.speechStops, stops);
+  assert.equal(app.aborts, aborts);
+  assert.equal(app.messages.inboxCalls, 0);
+  assert.equal(app.gate.playing, true);
+  release();
+  final(app, 'Where are we going?'); await flush();
+  assert.deepEqual(questions, []);
+  app.cleanup();
+});
+
+test('a complete addressed question interrupts TTS once and keeps the original question text', async () => {
+  const app = await listening({ wakeWordRequired: true }), questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'A window.', language: 'en' }; });
+  const release = app.gate.playback('A long description of the room.');
+  const before = app.speechStops;
+  partial(app, 'Hey Sora'); partial(app, 'Hey Sora, what is beside');
+  await flush();
+  assert.equal(app.speechStops, before, 'partial hypotheses cannot interrupt playback');
+  final(app, 'Hey Sora, What is beside the chair?'); await flush();
+  assert.deepEqual(questions, ['What is beside the chair?']);
+  assert.ok(app.speechStops > before);
+  assert.equal(app.spoken.at(-1), 'A window.');
+  release(); app.cleanup();
+});
+
+test('protected wake questions retain Arabic and French spelling and do not turn into command alternatives', async () => {
+  for (const [text, question] of [['يا سورا، مَا هَذَا؟', 'مَا هَذَا؟'], ['Hé Sora : Où est la fenêtre ?', 'Où est la fenêtre ?']]) {
+    const app = await listening({ wakeWordRequired: true }), asked = [];
+    app.view.props.value.registerQuestions(async value => { asked.push(value); return { answer: 'Answer.', language: 'en' }; });
+    final(app, text, ['Hey Sora start stream']); await flush();
+    assert.deepEqual(asked, [question]);
+    assert.equal(app.navigation.length, 0);
+    app.cleanup();
+  }
+});
+
+test('saying only Hey Sora does not arm the next background utterance', async () => {
+  const app = await listening({ wakeWordRequired: true }), questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'Unused', language: 'en' }; });
+  final(app, 'Hey Sora'); final(app, 'what is in front of me'); await flush();
+  assert.deepEqual(questions, []);
+  assert.equal(app.spoken.length, 0);
+  app.cleanup();
+});
+
+test('stop speaking and SOS remain available without a wake phrase in protected listening', async () => {
+  const app = await listening({ wakeWordRequired: true });
+  app.gate.playback('A description.');
+  const before = app.speechStops;
+  partial(app, 'stop speaking'); await flush();
+  assert.equal(app.speechStops, before);
+  final(app, 'stop speaking'); await flush();
+  assert.ok(app.speechStops > before);
+  final(app, 'send SOS'); await flush();
+  assert.equal(app.sosCalls.length, 1);
+  app.cleanup();
+});
+
+test('message replies accept yes only after the prompt ends and ignore unrelated crowd speech', async () => {
+  const app = await listening({ wakeWordRequired: true });
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [note] };
+  app.flow.offer(app.messages.inbox); await flush();
+  assert.equal(app.flow.awaitingAnswer, false);
+  final(app, 'yes'); final(app, 'Hey Sora yes'); await flush();
+  assert.notEqual(app.spoken.at(-1), note.text);
+  app.finishSpeech(); await flush();
+  assert.equal(app.flow.awaitingAnswer, true);
+  final(app, 'lets go get coffee'); await flush();
+  assert.equal(app.flow.awaitingAnswer, true);
+  app.advance(2500);
+  final(app, 'yes'); await flush();
+  assert.equal(app.spoken.at(-1), note.text);
+  app.cleanup();
+});
+
+test('protected listening still routes a wake-prefixed message request to the account dialogue', async () => {
+  const app = await listening({ wakeWordRequired: true, questionsEnabled: false });
+  const dashboard = { ...sam, id: 'paired', nickname: '', display_name: 'Dashboard' };
+  app.messages.inbox = { requests: [], contacts: [dashboard], messages: [] };
+  app.flow.offer(app.messages.inbox);
+  final(app, 'Hey Sora send a message to Dashboard'); await flush(); await flush();
+  assert.equal(app.messages.inboxCalls, 1);
+  assert.match(app.spoken.at(-1), /Dashboard/);
+  app.cleanup();
+});
+
+
+test('a background yes begun over the message prompt cannot become consent when its final result arrives late', async () => {
+  const app = await listening({ wakeWordRequired: true });
+  app.messages.inbox = { requests: [], contacts: [sam], messages: [note] };
+  app.flow.offer(app.messages.inbox); await flush();
+  partial(app, 'yes');
+  app.finishSpeech(); await flush();
+  final(app, 'yes'); await flush();
+  assert.notEqual(app.spoken.at(-1), note.text);
+  assert.equal(app.flow.awaitingAnswer, true);
+  app.advance(2500); final(app, 'Hey Sora yes'); await flush();
+  assert.equal(app.spoken.at(-1), note.text);
+  app.cleanup();
+});
+
+test('protected listening filters spoken wake instructions and still accepts deliberate app commands', async () => {
+  const app = await listening({ wakeWordRequired: true });
+  const release = app.gate.playback('Hey Sora start stream');
+  partial(app, 'Hey Sora start'); final(app, 'Hey Sora start stream'); await flush();
+  assert.equal(app.navigation.length, 0);
+  release();
+  final(app, 'Hey Sora pause stream'); await flush();
+  assert.equal(app.spoken.at(-1), 'There is no active stream.');
+  app.advance(2500);
+  final(app, 'Hey Sara start stream'); await flush();
+  // Use a different wake spelling from the speaker echo, after its remembered transcript.
+  assert.equal(app.navigation.length, 1);
+  app.cleanup();
+});
+
+
+test('a duplicate addressed final cannot cut off the answer it just started', async () => {
+  const app = await listening({ wakeWordRequired: true }), questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'A window.', language: 'en' }; });
+  final(app, 'Hey Sora what is ahead?'); await flush();
+  const release = app.gate.playback('A window.');
+  const stops = app.speechStops;
+  final(app, 'Hey Sora what is ahead?'); await flush();
+  assert.deepEqual(questions, ['what is ahead?']);
+  assert.equal(app.speechStops, stops);
+  assert.equal(app.gate.playing, true);
+  release(); app.cleanup();
+});
+
+
+test('the observed lantern wake transcription saves an alert through protected question routing', async () => {
+  const app = await listening({ wakeWordRequired: true }), questions = [];
+  app.view.props.value.registerQuestions(async question => {
+    questions.push(question);
+    return { answer: "Okay, I'll alert you when I detect a lantern.", language: 'en' };
+  });
+  const transcript = 'hey saw that alert me when you detect a lantern';
+  assert.equal(hasSORAWakeWord(transcript), true);
+  assert.equal(stripSORAWakeWord(transcript), 'alert me when you detect a lantern');
+  assert.deepEqual(voiceInput(transcript), { kind: 'question', question: transcript });
+  final(app, transcript); await flush();
+  assert.deepEqual(questions, [transcript]);
+  assert.equal(app.spoken.at(-1), "Okay, I'll alert you when I detect a lantern.");
+  assert.equal(app.navigation.length, 0);
+  app.cleanup();
+});
+
+test('saw-that repair does not make ordinary conversation a wake phrase', () => {
+  for (const text of ['hey so what is in front of me', 'he saw the lantern yesterday', 'hey saw that lantern yesterday', 'hey saw that what is in front of me', 'I heard hey saw that alert me when you detect a lantern']) {
+    assert.equal(hasSORAWakeWord(text), false, text);
+  }
+});
+
+
+test('detection speech contains only the short result, with no title or date', () => {
+  const { watchNoticeText } = require('../src/lib/watch-delivery.ts');
+  for (const target of ['a laptop', 'a lantern']) {
+    assert.equal(watchNoticeText({ code: 'found', language: 'en', message: `Detected: ${target}.`,
+      observed_at: '2026-12-02T12:30:00Z', created_at: '2026-12-02T12:30:00Z' }), `Detected ${target}.`);
+  }
+  for (const language of ['en', 'fr', 'ar']) {
+    const message = { en: 'The door appeared open.', fr: 'La porte était ouverte.', ar: 'الباب مفتوح.' }[language];
+    assert.equal(watchNoticeText({ code: 'condition', language, message,
+      observed_at: '2026-12-02T12:30:00Z', created_at: '2026-12-02T12:30:00Z' }), message);
   }
 });

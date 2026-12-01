@@ -134,6 +134,8 @@ export class MessageFlow {
   constructor(private driver: FlowDriver) {}
 
   get active() { return this.step !== null; }
+  // Unprefixed yes/no is meaningful only after the complete prompt was heard.
+  get awaitingAnswer() { return this.step?.kind === 'ask' && this.spoken === this.step && !this.warning; }
   // A reply being counted down and recorded, or transcribed and sent.
   get replying(): 'record' | 'send' | null {
     const kind = this.step?.kind;
@@ -296,15 +298,15 @@ export class MessageFlow {
     const values = session.intro === 'composeIntro' ? { name: nameOf(session.contact) } : {};
     // A line not said to the end (muted, or other speech took over) is no countdown:
     // recording would then start unannounced.
-    if (!(await this.line(session.intro, values, true))) { if (live()) this.unvoiced(session); return; }
+    if (!(await this.line(session.intro, values))) { if (live()) this.unvoiced(session); return; }
     if (!live()) return;
     // The numbers start one second apart, and each waits for the one before to be said.
     for (const key of ['countdown3', 'countdown2'] as const) {
-      const [said] = await Promise.all([this.line(key, {}, true), this.pause(COUNTDOWN_MS)]);
+      const [said] = await Promise.all([this.line(key), this.pause(COUNTDOWN_MS)]);
       if (!live()) return;
       if (!said) { this.unvoiced(session); return; }
     }
-    const said = await this.line('countdown1', {}, true);
+    const said = await this.line('countdown1');
     if (!live()) return;
     if (!said) { this.unvoiced(session); return; }
     this.buzz();
@@ -739,16 +741,16 @@ export class MessageFlow {
     this.run({ kind: 'tell', key, values, then });
   }
 
-  // Sora's own lines, in the phone's language. `local` lines are said on the device, on time.
-  private line(key: MessageKey, values: Values = {}, local = false) {
+  // Prompts and countdowns use the same server voice as messages and answers.
+  private line(key: MessageKey, values: Values = {}) {
     try {
       const language = this.driver.language();
-      return this.speak(messageText(key, language, values), speechLanguage(language), Boolean(values.name || values.email || values.list), local);
+      return this.speak(messageText(key, language, values), speechLanguage(language), Boolean(values.name || values.email || values.list));
     } catch { return Promise.resolve(false); }
   }
 
-  private speak(text: string, language: string, isPrivate: boolean, local = false): Promise<boolean> {
-    const options = { ...(local ? { local: true } : {}), ...(isPrivate ? { private: true } : {}) };
+  private speak(text: string, language: string, isPrivate: boolean): Promise<boolean> {
+    const options = isPrivate ? { private: true } : {};
     try {
       return this.driver.say(text, language, options).then(completed => completed === true, () => false);
     } catch { return Promise.resolve(false); }

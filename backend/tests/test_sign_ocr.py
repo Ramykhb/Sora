@@ -27,8 +27,11 @@ def test_small_sparse_camera_text_and_dark_screens(dark, text):
         pytest.skip("System Tesseract not installed")
     background, foreground = ((25, 220) if dark else (230, 35))
     image = Image.new("RGB", (700, 450), (background,) * 3)
-    ImageDraw.Draw(image).text((150, 190), text, fill=(foreground,) * 3,
-                              font=ImageFont.truetype("DejaVuSans.ttf", 14))
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", 14)
+    except OSError:
+        font = ImageFont.load_default(size=14)
+    ImageDraw.Draw(image).text((150, 190), text, fill=(foreground,) * 3, font=font)
     output = BytesIO()
     image.save(output, format="PNG")
     prepared = prepare_image(output.getvalue())

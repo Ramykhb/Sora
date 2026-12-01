@@ -21,15 +21,15 @@ VoiceOver checks: locate/start/pause capture, change language, enable/disable al
 
 ## Voice messages on a physical phone
 
-Setup: apply migration `0012_voice_messages`, install a build with speech recognition, prepare the speech models, and use two accounts. The contact (called Sam here) signs in to the dashboard (also over plain HTTP on a network address) and sends a request to the phone user's email; approve it on the phone. Turn on **Hands-free voice** and **Read answers aloud**, and unmute. Run on both Android and iPhone, with the loudspeaker and with headphones.
+Setup: apply migrations through `0014_account_messages`, install a build with speech recognition, prepare the speech models, and sign in to the dashboard and phone with the same email. The account conversation connects automatically. Turn on **Hands-free voice**, **Read answers aloud**, and **Require Hey Sora**, and unmute. Prefix new voice requests below with Hey Sora; answer yes/no only after the prompt finishes. Run on both Android and iPhone, with the loudspeaker and with headphones.
 
 Status on November 30, 2026: the automated suites and a scripted two-account HTTP exchange on temporary SQLite storage passed (see [testing](../README.md#testing-and-validation)). The PostgreSQL migration, the Docker stack, the dashboard in a browser against a live backend, and **every item below** are unverified.
 
 ### Basic flow
 
-- [ ] Request: Sora reads the name, email, and recording notice; “yes” accepts. A request from another account can be declined with “no”.
+- [ ] Pairing: the matching dashboard/mobile account opens one conversation without a request. Another account cannot read it, send into it, or play its recordings.
 - [ ] One message, then three: announced, read oldest first, one reply question. The contact's dashboard moves from Sent to Heard to Replied, and the reply plays there with its transcript.
-- [ ] “Send a message to Sam”, “Sam” (asks first), two contacts with the same first name, an unknown name, and a nickname in another script.
+- [ ] “Hey Sora, send a message to Dashboard”, “Hey Sora, Dashboard” (asks first), an unknown recipient, and the French/Arabic names for Dashboard.
 - [ ] “Do I have any messages?” and “Which messages haven't I replied to?”, including when there are none.
 - [ ] Repeat the flow with the camera off.
 
@@ -76,3 +76,12 @@ Status on November 30, 2026: the automated suites and a scripted two-account HTT
 7. Live phone/dashboard demonstration and lessons learned.
 
 Team attribution is intentionally omitted at the user's request.
+
+### Listening around other people
+
+- [ ] With Require Hey Sora enabled (the default), play an answer and speak unrelated nearby conversation. Playback must continue, with no question submitted, including after the answer ends.
+- [ ] Say “Hey Sora, what is in front of me?” over TTS. Partial recognition must not cut playback off; the completed addressed question should be handled once.
+- [ ] Say only “Hey Sora”, then have someone else ask an unrelated question. It must not be submitted.
+- [ ] “Stop speaking” still stops playback directly; “Hey Sora, repeat that” replays it.
+- [ ] During a message prompt, say yes before it finishes. Its late final recognition must not start reading or recording. Once Sora is waiting, a fresh yes/no should work.
+- [ ] Repeat on speaker, headphones and Bluetooth while walking near conversation. Verify wake recognition and that real replies are audible; these checks require physical audio, not mocked recognition events.

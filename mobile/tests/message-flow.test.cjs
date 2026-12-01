@@ -739,7 +739,7 @@ test('a reply is counted down, recorded, transcribed, sent, discarded, and confi
   assert.deepEqual(h.log.slice(start), [
     'say:OK. Speak after the countdown.', 'say:Three', 'say:two', 'say:one', 'buzz', 'record', 'buzz', 'transcribe', 'send', 'discard:file:1', `say:${sent('Sam Haddad')}`,
   ]);
-  for (const text of ['OK. Speak after the countdown.', 'Three', 'two', 'one']) assert.deepEqual(said(h, text).options, { local: true }, text);
+  for (const text of ['OK. Speak after the countdown.', 'Three', 'two', 'one']) assert.deepEqual(said(h, text).options, {}, text);
   assert.deepEqual(said(h, sent('Sam Haddad')).options, { private: true });
   await h.done();
   assert.equal(h.flow.active, false);
@@ -807,7 +807,7 @@ test('a new message to a contact uses the compose intro and is sent to that cont
   h.flow.offer(inboxOf([sam, zoe]));
   await h.hear('Message Sam');
   const intro = 'OK. Speak your message for Sam Haddad after the countdown.';
-  assert.deepEqual(said(h, intro).options, { local: true, private: true });
+  assert.deepEqual(said(h, intro).options, { private: true });
   await h.countdown(intro);
   await h.recorded();
   await h.transcribed('See you later');

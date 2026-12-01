@@ -9,7 +9,7 @@ from app.db.models.frame import now
 
 
 class Contact(Base):
-    """Permission for two accounts to exchange messages, and nothing else."""
+    """A conversation: an account pair, or a legacy permission between two accounts."""
 
     __tablename__ = "contacts"
     __table_args__ = (UniqueConstraint("pair_key", name="uq_contact_pair"),)
@@ -43,6 +43,8 @@ class Message(Base):
     recipient_id: Mapped[UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    # Dashboard/mobile direction for an account conversation; legacy messages are null.
+    sender_client: Mapped[str | None] = mapped_column(String(10), nullable=True)
     client_id: Mapped[UUID] = mapped_column(Uuid)
     text: Mapped[str] = mapped_column(String(1000))
     language: Mapped[str] = mapped_column(String(2))

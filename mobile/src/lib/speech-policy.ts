@@ -8,7 +8,8 @@ export function parseWalkingRoute(text: string) {
 }
 export type RoutePlayback = { text: string; language: string; route: NonNullable<ReturnType<typeof parseWalkingRoute>>; index: number; full: boolean };
 
-// local: use the phone voice. private: never let a cloud model hear the text.
+// All speech uses server Supertonic. The legacy local hint does not select a different voice.
+// private: read a person's message as written, without the assistant-answer filter.
 type SayOptions = { local?: boolean; private?: boolean; stillRelevant?: () => boolean };
 type Driver = {
   stop: () => Promise<void>;

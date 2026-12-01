@@ -106,10 +106,13 @@ export function composeTarget(transcript: string): ComposeTarget | null {
   return null;
 }
 
+export const DASHBOARD_NAMES = ['Dashboard', 'tableau de bord', 'داشبورد', 'لوحة التحكم'];
+
 export function matchContacts<T extends { nickname: string; display_name: string }>(spoken: string, contacts: T[]): T[] {
   const find = (name: string) => name ? contacts.filter(contact => {
     const full = normalize(contact.display_name);
-    return [normalize(contact.nickname ?? ''), full, full.split(' ')[0]].includes(name);
+    return [normalize(contact.nickname ?? ''), full, full.split(' ')[0],
+      ...(full === 'dashboard' ? DASHBOARD_NAMES.map(normalize) : [])].includes(name);
   }) : [];
   const name = normalize(spoken);
   const matches = find(name);

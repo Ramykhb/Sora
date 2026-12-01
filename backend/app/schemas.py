@@ -130,7 +130,7 @@ class SpeechRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
     language: Language = "en"
     # "local" is for private text: no cloud voice may receive it.
-    provider: Literal["default", "gemini", "fast", "local"] = "default"
+    provider: Literal["default", "local"] = "default"
 
 
 class Offer(BaseModel):

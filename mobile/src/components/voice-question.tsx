@@ -4,6 +4,7 @@ import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, use
 import { File } from 'expo-file-system';
 import { voiceAudioGate } from '@/lib/voice-commands';
 import { speech } from '@/lib/speech';
+import { appendRecording } from '@/lib/recording-upload';
 import { questionLocation } from '@/lib/question-location';
 import { useAuth } from '@/providers/auth';
 import type { Answer, Language, Scope } from '@/lib/api';
@@ -51,10 +52,7 @@ export function VoiceQuestion({ sessionId, language, scope, onAnswer, onError, o
         if (!recorder.uri) throw new Error('No recording was captured.');
         uploadedUri = recorder.uri;
         const form = new FormData();
-        if (Platform.OS === 'web') {
-          const blob = await (await fetch(recorder.uri)).blob();
-          form.append('audio', blob, blob.type.includes('mp4') ? 'question.m4a' : 'question.webm');
-        } else form.append('audio', { uri: recorder.uri, name: 'question.m4a', type: 'audio/mp4' } as unknown as Blob);
+        await appendRecording(form, recorder.uri, 'question');
         form.append('language', language); form.append('scope', scope);
         const transcript = await api.upload<{ text: string }>('/speech/transcriptions', form);
         if (mounted.current && await onCommand?.(transcript.text)) return;

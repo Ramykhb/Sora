@@ -48,8 +48,8 @@ export const palettes = {
     streamGradient: ['#090B10', '#171224', '#090B10'] as const,
   },
 };
-export type Preferences = { theme: 'system' | 'light' | 'dark'; speak: boolean; guidance: boolean; vibration: boolean; largerText: boolean; highContrast: boolean; onboarded: boolean; voiceCommands: boolean; handsFreeQuestions: boolean; language: VoiceLanguage };
-const defaults: Preferences = { theme: 'dark', speak: true, guidance: true, vibration: true, largerText: false, highContrast: false, onboarded: false, voiceCommands: true, handsFreeQuestions: true, language: voiceLanguage() };
+export type Preferences = { theme: 'system' | 'light' | 'dark'; speak: boolean; guidance: boolean; vibration: boolean; largerText: boolean; highContrast: boolean; onboarded: boolean; voiceCommands: boolean; handsFreeQuestions: boolean; wakeWordRequired: boolean; language: VoiceLanguage };
+const defaults: Preferences = { theme: 'dark', speak: true, guidance: true, vibration: true, largerText: false, highContrast: false, onboarded: false, voiceCommands: true, handsFreeQuestions: true, wakeWordRequired: true, language: voiceLanguage() };
 const key = 'sora.preferences.v1';
 const speechDefaultsVersion = 1;
 const Context = createContext<{ preferences: Preferences; update: (value: Partial<Preferences>) => void; colors: typeof palettes.light | typeof palettes.dark; dark: boolean; storageError: string } | null>(null);

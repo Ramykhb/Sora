@@ -68,7 +68,7 @@ export class ApiClient {
   }
   async response(path, init = {}, timeoutMs = 120000) {
     const token = await this.token();
-    const send = value => this.fetch(path, { ...init, headers: { ...init.headers, Authorization: `Bearer ${value}` } }, timeoutMs);
+    const send = value => this.fetch(path, { ...init, headers: { ...init.headers, 'X-Message-Client': 'dashboard', Authorization: `Bearer ${value}` } }, timeoutMs);
     let response = await send(token);
     if (response.status === 401) {
       const next = this.tokens && this.tokens.access_token !== token ? this.tokens.access_token : await this.refresh();

@@ -14,6 +14,7 @@ from app.db.models.frame import now
 from app.db.session import SessionFactory
 from app.message_schemas import ContactNickname, ContactOut
 from app.services.authentication import throttle
+from app.services.account_messages import ClientSide, account_channel, is_account_channel, peer_name
 from app.workers.retention import drain_deletions, enqueue_message_objects
 
 router = APIRouter()
@@ -30,7 +31,7 @@ async def member_contact(db, contact_id: UUID, user_id: UUID) -> Contact:
     return row
 
 
-async def contacts_out(db, rows, user_id: UUID) -> list[ContactOut]:
+async def contacts_out(db, rows, user_id: UUID, side=None) -> list[ContactOut]:
     others = {
         row.id: row.recipient_id if row.requester_id == user_id else row.requester_id
         for row in rows
@@ -45,6 +46,7 @@ async def contacts_out(db, rows, user_id: UUID) -> list[ContactOut]:
             Message.recipient_id == user_id,
             Message.heard_at.is_(None),
             Message.expires_at > now(),
+            *([Message.sender_client != side] if side else []),
         ).group_by(Message.contact_id)
     )).all())
     result = []
@@ -54,8 +56,9 @@ async def contacts_out(db, rows, user_id: UUID) -> list[ContactOut]:
         result.append(ContactOut(
             id=row.id,
             user_id=other.id,
-            display_name=other.display_name,
-            nickname=row.requester_nickname if requested else row.recipient_nickname,
+            display_name=peer_name(side) if is_account_channel(row) else other.display_name,
+            nickname=(row.requester_nickname if side == "dashboard" else row.recipient_nickname)
+            if is_account_channel(row) else (row.requester_nickname if requested else row.recipient_nickname),
             email=other.email,
             status=row.status,
             incoming=not requested,
@@ -65,10 +68,13 @@ async def contacts_out(db, rows, user_id: UUID) -> list[ContactOut]:
 
 
 @router.get("", response_model=list[ContactOut])
-async def list_contacts(user: User = Depends(current_user)):
+async def list_contacts(side: ClientSide = None, user: User = Depends(current_user)):
     async with SessionFactory() as db:
+        if side:
+            row = await account_channel(db, user.id)
+            return await contacts_out(db, [row], user.id, side)
         # A requester never sees their pending request, so it reveals nothing about the address.
-        rows = (await db.scalars(select(Contact).where(or_(
+        rows = (await db.scalars(select(Contact).where(Contact.requester_id != Contact.recipient_id, or_(
             Contact.recipient_id == user.id,
             and_(Contact.requester_id == user.id, Contact.status == "accepted"),
         )).order_by(Contact.created_at, Contact.id))).all()
@@ -76,7 +82,9 @@ async def list_contacts(user: User = Depends(current_user)):
 
 
 @router.post("", status_code=202)
-async def request_contact(body: EmailRequest, request: Request, user: User = Depends(current_user)):
+async def request_contact(body: EmailRequest, request: Request, side: ClientSide = None, user: User = Depends(current_user)):
+    if side:
+        raise HTTPException(405, "Messaging connects your dashboard and mobile automatically")
     await throttle(request, "contact", str(user.id), limit=10)
     async with SessionFactory() as db:
         other = await db.scalar(select(User.id).where(
@@ -109,24 +117,28 @@ async def accept_contact(contact_id: UUID, user: User = Depends(current_user)):
 
 @router.patch("/{contact_id}", response_model=ContactOut)
 async def rename_contact(
-    contact_id: UUID, body: ContactNickname, user: User = Depends(current_user),
+    contact_id: UUID, body: ContactNickname, side: ClientSide = None, user: User = Depends(current_user),
 ):
     async with SessionFactory() as db:
         row = await member_contact(db, contact_id, user.id)
         if row.status != "accepted":
             raise HTTPException(403, "Approve this contact request before naming the contact")
-        if row.requester_id == user.id:
+        if is_account_channel(row) and not side:
+            raise HTTPException(404, "Conversation not found")
+        if (side == "dashboard" if is_account_channel(row) else row.requester_id == user.id):
             row.requester_nickname = body.nickname
         else:
             row.recipient_nickname = body.nickname
         await db.commit()
-        return (await contacts_out(db, [row], user.id))[0]
+        return (await contacts_out(db, [row], user.id, side))[0]
 
 
 @router.delete("/{contact_id}", status_code=204)
 async def delete_contact(contact_id: UUID, user: User = Depends(current_user)):
     async with SessionFactory() as db:
         row = await member_contact(db, contact_id, user.id)
+        if is_account_channel(row):
+            raise HTTPException(405, "Your account conversation cannot be removed as a contact")
         messages = await db.scalars(select(Message).where(Message.contact_id == row.id))
         await enqueue_message_objects(db, messages.all())
         # The cascade removes the messages themselves.
