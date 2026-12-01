@@ -53,6 +53,7 @@ const COMMAND_PHRASES = [
   'Next step', 'Previous step', 'Show full route', 'Étape suivante', 'Étape précédente', 'Affiche l’itinéraire complet',
   'الخطوة التالية', 'الخطوة السابقة', 'اعرض المسار كاملاً',
   'Hey Sora repeat that', 'Hey Sora repeat the directions', 'Hey Sora stop speaking', 'Describe the scene',
+  'Hey Sora what is in front of me', 'Hey Sora is it safe to walk',
   'Hé Sora démarre le flux', 'Hé Sora mets le flux en pause', 'Hé Sora reprends le flux', 'Hé Sora arrête le flux',
   'Hé Sora désactive la détection des obstacles', 'Hé Sora active la détection des obstacles',
   "Hé Sora arrête d'écouter", 'Hé Sora commence à écouter', 'Hé Sora coupe le son', 'Hé Sora rétablis le son',
@@ -77,6 +78,7 @@ const MESSAGE_QUIET_MS = 1500;
 // About how long the screen reader takes to say a message notice; its words heard back
 // meanwhile are filtered like Sora's own.
 const NOTICE_MS = 4000;
+const QUESTION_START = /^(?:what|where|who|when|why|how|is|are|am|can|could|should|do|does|did|describe|tell me|qu|que|quel|quelle|quels|quelles|comment|est ce|puis je|decris|هل|ما|ماذا|شو|وين|اين|كيف|صف)(?: |$)/;
 export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
   const { api, tokens, ready, serverUrl } = useAuth();
   const { preferences, update } = usePreferences();
@@ -337,7 +339,9 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
       }
       const target = questionTarget.current;
       if (!target) {
-        void speech.answer(voiceText('startStreamFirst', language), speechLanguage(language));
+        const message = voiceText('startStreamFirst', language);
+        setStatus(message);
+        void speech.answer(message, speechLanguage(language));
         return;
       }
       const generation = questionGeneration.current;
@@ -349,7 +353,11 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
           await speech.answer(reply.answer, reply.language);
         }
       } catch (error) {
-        if (generation === questionGeneration.current && stillHere(target)) await speech.answer(error instanceof Error ? error.message : voiceText('answerFailed', language), error instanceof Error ? 'en' : speechLanguage(language));
+        if (generation === questionGeneration.current && stillHere(target)) {
+          const message = error instanceof Error ? error.message : voiceText('answerFailed', language);
+          setStatus(message);
+          await speech.answer(message, error instanceof Error ? 'en' : speechLanguage(language));
+        }
       } finally { if (generation === questionGeneration.current) { asking.current = false; setThinking(false); } }
     }
     async function controlStream(command: StreamCommand) {
@@ -423,6 +431,22 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         if (!utterancePlayback.length) utterancePlayback = voiceAudioGate.playbackTexts;
         let transcript = voiceAudioGate.userTranscript(event.results[0]?.transcript || '', utterancePlayback);
         const primary = voiceInput(transcript);
+        if (event.isFinal && primary?.kind === 'question' && !hasSORAWakeWord(transcript)
+            && !flow.active && !voiceAudioGate.playing && !utterancePromptOverlap && !utterancePlayback.length) {
+          // A lower-ranked hypothesis can keep the wake word that the first lost.
+          // It must preserve the entire question, and it cannot supply a command.
+          const words = parse(transcript).words.replace(/^(?:hey|he|hay) (?:so|sorta|saw that|saw the) /, '');
+          for (const result of event.results.slice(1)) {
+            const candidate = voiceAudioGate.userTranscript(result.transcript, utterancePlayback);
+            const parsed = parse(candidate);
+            const input = voiceInput(candidate);
+            if (parsed.wake && parsed.words === words && QUESTION_START.test(words) && input?.kind === 'command' && !input.action
+                && composeTarget(candidate) === null && messageQuery(candidate) === null) {
+              transcript = candidate;
+              break;
+            }
+          }
+        }
         // Only repair a recognized wake-prefixed but unmatched command. A normal
         // question or speaker echo must never turn into an alternative command, and
         // neither must a message request or answer that starts with Sora's name.
@@ -492,7 +516,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         let input = voiceInput(transcript);
         if (!input) return;
         if (addressed && input.kind === 'command' && !input.action
-            && (protectedListening || /^(?:what|where|who|when|why|how|is|are|am|can|could|should|do|does|did|describe|tell me|qu|que|quel|quelle|quels|quelles|comment|est ce|puis je|decris|هل|ما|ماذا|شو|وين|اين|كيف|صف)(?: |$)/.test(parse(transcript).words))) {
+            && (protectedListening || QUESTION_START.test(parse(transcript).words))) {
           input = { kind: 'question', question: stripSORAWakeWord(transcript) };
         }
         const key = inputKey;

@@ -2060,3 +2060,27 @@ for (const blocked of ['disabled', 'paused']) test(`an addressed question explai
   assert.match(app.spoken.at(-1), blocked === 'disabled' ? /start listening/ : /resume stream/);
   app.cleanup();
 });
+
+test('a matching recognition alternative can restore a dropped or misheard wake phrase', async () => {
+  const app = await listening({ wakeWordRequired: true }), questions = [];
+  app.view.props.value.registerQuestions(async question => {
+    questions.push(question);
+    return { answer: 'A chair is visible. I cannot determine whether it is safe to walk.', language: 'en' };
+  });
+  final(app, 'What is in front of me', ['Hey Sora what is in front of me']); await flush();
+  final(app, 'Hey so is it safe to walk', ['Hey Sora is it safe to walk']); await flush();
+  assert.deepEqual(questions, ['what is in front of me', 'is it safe to walk']);
+  assert.match(app.spoken.at(-1), /cannot determine/);
+  app.cleanup();
+});
+
+test('wake repair rejects alternate commands, changed questions, and playback echoes', async () => {
+  const app = await listening({ wakeWordRequired: true }), questions = [];
+  app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'Unused', language: 'en' }; });
+  final(app, 'What is in front of me', ['Hey Sora start stream', 'Hey Sora is it safe to walk']); await flush();
+  const release = app.gate.playback('What is in front of me');
+  final(app, 'What is in front of me', ['Hey Sora what is in front of me']); await flush();
+  assert.deepEqual(questions, []);
+  assert.deepEqual(app.navigation, []);
+  release(); app.cleanup();
+});
