@@ -71,7 +71,7 @@ const COMPOSE = [
   compose(false, 'chat with'),
   // "Message" and "text" also start ordinary sentences, which are not names.
   compose(false, '(?:message|text)(?! (?:you|is|on|in|of|at|for|from|about|says?|reads?|this|that|these|a|an|and|it|to)(?: |$))'),
-  compose(true, '(?:envoie|envoyer|envoyez) (?:un )?(?:message|texto|sms) a|(?:ecris|ecrire|ecrivez)(?: un message)? a'),
+  compose(true, '(?:envoie|envoyer|envoyez) (?:un )?(?:message|texto|sms) (?:a|au)|(?:ecris|ecrire|ecrivez)(?: un message)? a'),
   compose(false, 'discute(?:r)? avec'),
   // An attached ل ("لسامي") stays in the name; matchContacts removes it if needed.
   compose(true, '(?:ارسل|ابعت|ابعث|بعات) (?:رساله|مسج)(?: (?:الي|ل)(?= )|(?= ل))'),

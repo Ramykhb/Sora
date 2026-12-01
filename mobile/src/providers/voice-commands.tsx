@@ -38,6 +38,9 @@ const Context = createContext<{
 // Nudges the phone's speech service toward commands in all three supported languages.
 const COMMAND_PHRASES = [
   'Hey Sora', 'Hé Sora', 'يا سورا',
+  'Hey Sora what is in front of me', 'Hey Sora is it safe to walk',
+  'Hé Sora qu’est-ce qui est devant moi', 'Hé Sora est-ce que je peux avancer',
+  'يا سورا ماذا يوجد أمامي', 'يا سورا هل المشي آمن',
   'Hey Sora start stream', 'Hey Sora pause stream', 'Hey Sora resume stream', 'Hey Sora stop stream',
   'Hey Sora turn off obstacle detection', 'Hey Sora turn on obstacle detection',
   'Hey Sora stop listening', 'Hey Sora start listening', 'Hey Sora resume listening',
@@ -62,6 +65,7 @@ const COMMAND_PHRASES = [
   'أعد الإجابة', 'أعد الاتجاهات', 'توقف عن الكلام', 'صف المشهد',
   'أرسل موقعي إلى جهة اتصال طوارئ',
   // Voice messages.
+  'Hey Sora message dashboard', 'Hé Sora envoie un message au tableau de bord', 'يا سورا راسل لوحة التحكم',
   'Do I have any messages', 'Read my messages', 'Which messages haven’t I replied to', 'Send a message to', 'Chat with',
   'Est-ce que j’ai des messages', 'Lis mes messages', 'À quels messages je n’ai pas répondu', 'Envoie un message à',
   'هل عندي رسائل', 'اقرأ رسائلي', 'أي رسائل لم أرد عليها', 'أرسل رسالة إلى', 'راسل',
@@ -319,8 +323,18 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
     function stillHere(target: QuestionTarget) {
       return questionTarget.current === target && questionsEnabled.current && !streamPaused.current && AppState.currentState === 'active';
     }
-    async function askQuestion(question: string) {
-      if (asking.current || !questionsEnabled.current || streamPaused.current) return;
+    async function askQuestion(question: string, addressed = false) {
+      if (asking.current || !questionsEnabled.current || streamPaused.current) {
+        // Unaddressed conversation stays quiet; a deliberate question gets an explanation.
+        if (addressed) {
+          const message = voiceText(!questionsEnabled.current ? 'questionsDisabled'
+            : streamPaused.current ? 'questionsStreamPaused' : 'questionInProgress', language);
+          setStatus(message);
+          // Do not preempt an answer that is already being generated.
+          if (!asking.current) void speech.answer(message, speechLanguage(language));
+        }
+        return;
+      }
       const target = questionTarget.current;
       if (!target) {
         void speech.answer(voiceText('startStreamFirst', language), speechLanguage(language));
@@ -412,7 +426,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         // Only repair a recognized wake-prefixed but unmatched command. A normal
         // question or speaker echo must never turn into an alternative command, and
         // neither must a message request or answer that starts with Sora's name.
-        if (event.isFinal && (!protectedListening || /^(?:start|pause|resume|stop|turn|demarre|commence|lance|mets|reprends|arrete|active|desactive|ابدا|بلش|شغل|اوقف|وقف|استانف|تابع)(?: |$)/.test(parse(transcript).words)) && primary?.kind === 'command' && !primary.action && composeTarget(transcript) === null && messageQuery(transcript) === null && !(flow.active && yesNo(transcript))) {
+        if (event.isFinal && /^(?:start|pause|resume|stop|turn|demarre|commence|lance|mets|reprends|arrete|active|desactive|ابدا|بلش|شغل|اوقف|وقف|استانف|تابع)(?: |$)/.test(parse(transcript).words) && primary?.kind === 'command' && !primary.action && composeTarget(transcript) === null && messageQuery(transcript) === null && !(flow.active && yesNo(transcript))) {
           for (const result of event.results.slice(1)) {
             const candidate = voiceAudioGate.userTranscript(result.transcript, utterancePlayback);
             const input = voiceInput(candidate);
@@ -477,7 +491,8 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
         }
         let input = voiceInput(transcript);
         if (!input) return;
-        if (protectedListening && addressed && input.kind === 'command' && !input.action) {
+        if (addressed && input.kind === 'command' && !input.action
+            && (protectedListening || /^(?:what|where|who|when|why|how|is|are|am|can|could|should|do|does|did|describe|tell me|qu|que|quel|quelle|quels|quelles|comment|est ce|puis je|decris|هل|ما|ماذا|شو|وين|اين|كيف|صف)(?: |$)/.test(parse(transcript).words))) {
           input = { kind: 'question', question: stripSORAWakeWord(transcript) };
         }
         const key = inputKey;
@@ -586,7 +601,7 @@ export function VoiceCommandsProvider({ children }: { children: ReactNode }) {
             setStatus(`Unrecognized Sora command: “${transcript}”`);
             void speech.answer(voiceText('notAvailable', language), speechLanguage(language));
           }
-        } else void askQuestion(input.question);
+        } else void askQuestion(input.question, addressed);
       }),
       recognizer.addListener('error', event => {
         recognizerReady.current = false; utterance.current = false;

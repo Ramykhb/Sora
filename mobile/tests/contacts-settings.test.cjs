@@ -26,7 +26,9 @@ test('messaging uses the signed-in email and describes the automatic dashboard p
   const tree = render({ user: { id: 'one', email: 'me@example.com' } });
   assert.match(text(tree), /me@example.com/);
   assert.match(text(tree), /same email/);
-  assert.match(text(tree), /send a message to Dashboard/);
+  assert.match(text(tree), /Hey Sora, message dashboard/);
+  assert.match(text(tree), /Hé Sora, envoie un message au tableau de bord/);
+  assert.match(text(tree), /يا سورا، راسل لوحة التحكم/);
   assert.doesNotMatch(text(tree), /Accept|Decline|Remove contact|Add a contact/);
 });
 test('signing out hides account messaging and account switches use the current email', () => {

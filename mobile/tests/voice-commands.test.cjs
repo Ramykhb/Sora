@@ -576,7 +576,7 @@ test('unknown commands never reach the question handler', async () => {
   const questions = [];
   app.view.props.value.registerQuestions(async question => { questions.push(question); return { answer: 'Unused', language: 'en' }; });
   await flush(); app.tick();
-  app.emit('result', { results: [{ transcript: 'Hey Sora describe the scene' }], isFinal: true });
+  app.emit('result', { results: [{ transcript: 'Hey Sora rotate the screen' }], isFinal: true });
   await flush();
   assert.equal(questions.length, 0);
   assert.equal(app.navigation.length, 0);
@@ -1945,12 +1945,12 @@ test('message replies accept yes only after the prompt ends and ignore unrelated
   app.cleanup();
 });
 
-test('protected listening still routes a wake-prefixed message request to the account dialogue', async () => {
+for (const phrase of ['Hey Sora message dashboard', 'Hé Sora envoie un message au tableau de bord', 'يا سورا راسل لوحة التحكم']) test(`protected listening composes a dashboard message: ${phrase}`, async () => {
   const app = await listening({ wakeWordRequired: true, questionsEnabled: false });
   const dashboard = { ...sam, id: 'paired', nickname: '', display_name: 'Dashboard' };
   app.messages.inbox = { requests: [], contacts: [dashboard], messages: [] };
   app.flow.offer(app.messages.inbox);
-  final(app, 'Hey Sora send a message to Dashboard'); await flush(); await flush();
+  final(app, phrase); await flush(); await flush();
   assert.equal(app.messages.inboxCalls, 1);
   assert.match(app.spoken.at(-1), /Dashboard/);
   app.cleanup();
@@ -2036,4 +2036,27 @@ test('detection speech contains only the short result, with no title or date', (
     assert.equal(watchNoticeText({ code: 'condition', language, message,
       observed_at: '2026-12-02T12:30:00Z', created_at: '2026-12-02T12:30:00Z' }), message);
   }
+});
+
+for (const wakeWordRequired of [true, false]) for (const question of ['what is in front of me', 'is it safe to walk', 'describe the scene']) {
+  test(`wake-prefixed question reaches the camera in mode ${wakeWordRequired}: ${question}`, async () => {
+    const app = await listening({ wakeWordRequired }), questions = [];
+    app.view.props.value.registerQuestions(async value => {
+      questions.push(value); return { answer: 'The camera answer.', language: 'en' };
+    });
+    app.emit('result', { results: [{ transcript: `Hey Sora ${question}` }, { transcript: 'Hey Sora start stream' }], isFinal: true }); await flush();
+    assert.deepEqual(questions, [question]);
+    assert.equal(app.spoken.at(-1), 'The camera answer.');
+    app.cleanup();
+  });
+}
+for (const blocked of ['disabled', 'paused']) test(`an addressed question explains ${blocked} listening instead of silently returning`, async () => {
+  const app = await listening({ wakeWordRequired: true, questionsEnabled: blocked !== 'disabled' });
+  if (blocked === 'paused') app.view.props.value.registerStream(async () => '', () => true);
+  const questions = [];
+  app.view.props.value.registerQuestions(async value => { questions.push(value); return { answer: 'Unused', language: 'en' }; });
+  final(app, 'Hey Sora is it safe to walk'); await flush();
+  assert.equal(questions.length, 0);
+  assert.match(app.spoken.at(-1), blocked === 'disabled' ? /start listening/ : /resume stream/);
+  app.cleanup();
 });
