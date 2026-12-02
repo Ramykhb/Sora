@@ -105,7 +105,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
   const effects = [], cleanups = [], listeners = new Map(), navigation = [], starts = [], spoken = [], spokenLanguages = [], statuses = [], timers = new Map();
   const speaking = [], appListeners = [], events = [], announcements = [];
   const preferences = { speak: true, onboarded: true, voiceCommands: enabled, handsFreeQuestions: questionsEnabled, wakeWordRequired, language, vibration, guidance };
-  const preferenceUpdates = [];
+  const preferenceUpdates = [], timerDelays = [];
   const sosCalls = [];
   const gate = new VoiceAudioGate();
   const meter = new VoiceLevelMeter();
@@ -147,7 +147,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
   const exports = {};
   vm.runInNewContext(providerSource, {
     exports, Error, Date: { now: () => now },
-    setTimeout(fn) { const id = Symbol(); timers.set(id, fn); return id; }, clearTimeout(id) { timers.delete(id); },
+    setTimeout(fn, ms) { timerDelays.push(ms); const id = Symbol(); timers.set(id, fn); return id; }, clearTimeout(id) { timers.delete(id); },
     require(name) {
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }) };
       if (name === 'react') return {
@@ -180,7 +180,7 @@ function mount({ native = true, granted = true, permissionPromise, enabled = tru
   effects.forEach(fn => { const cleanup = fn(); if (cleanup) cleanups.push(cleanup); });
   return {
     navigation, starts, spoken, spokenLanguages, statuses, sosCalls, gate, appState, view, imports, preferenceUpdates, preferences, meter, speech,
-    flow, flowOptions, messages, events, speaking, announcements,
+    flow, flowOptions, messages, events, speaking, announcements, timerDelays,
     // Ends the speech playing now, as if it was said to the end.
     finishSpeech() { const options = speaking.at(-1); speaking.length = 0; options?.onDone?.(); },
     appChange: state => { appState.currentState = state; appListeners.forEach(fn => fn(state)); },
@@ -1951,7 +1951,7 @@ for (const phrase of ['Hey Sora message dashboard', 'Hé Sora envoie un message 
   app.messages.inbox = { requests: [], contacts: [dashboard], messages: [] };
   app.flow.offer(app.messages.inbox);
   final(app, phrase); await flush(); await flush();
-  assert.equal(app.messages.inboxCalls, 1);
+  assert.equal(app.messages.inboxCalls, 0);
   assert.match(app.spoken.at(-1), /Dashboard/);
   app.cleanup();
 });
@@ -2094,5 +2094,85 @@ test('message dashboard loads the account recipient even before the first inbox 
   final(app, 'Hey Sora message dashboard'); await flush(); await flush();
   assert.equal(app.messages.inboxCalls, 1);
   assert.match(app.spoken.at(-1), /Speak your message for Dashboard/);
+  app.cleanup();
+});
+
+for (const [phrase, action] of [
+  ['Hey Soura open my camera', 'start-stream'], ['Hey Sura begin the live stream', 'start-stream'],
+  ['Hey Sorah continue my stream', 'resume-stream'], ['Hey so pause stream', 'pause-stream'],
+  ['Hey saw that stop stream', 'stop-stream'], ['Hey sorta turn obstacle detection off', 'disable-obstacle-detection'],
+  ['Hey saw the enable obstacle detection', 'enable-obstacle-detection'], ['Hey so mute', 'mute'],
+  ['Hey so unmute', 'unmute'], ['Eh Soura démarre le flux', 'start-stream'],
+  ['هاي سورة بلش البث', 'start-stream'],
+]) test(`common wake and command variants: ${phrase}`, () => {
+  assert.equal(voiceCommand(phrase), action);
+  assert.equal(hasSORAWakeWord(phrase), true);
+});
+
+for (const phrase of [
+  'Hey so message the dash board', 'Hey saw that text dash bored', 'Hey Soura send a message dashboard',
+  'Eh Soura envoie un message au tableau de bord', 'هاي سوره راسل الداش بورد',
+]) test(`a forgiving dashboard command starts from the cached account pair: ${phrase}`, async () => {
+  const app = await listening({ wakeWordRequired: true, questionsEnabled: false });
+  const dashboard = { ...sam, id: 'paired', nickname: '', display_name: 'Dashboard' };
+  app.messages.inbox = { requests: [], contacts: [dashboard], messages: [] };
+  app.flow.offer(app.messages.inbox);
+  final(app, phrase); await flush(); await flush();
+  assert.equal(app.messages.inboxCalls, 0);
+  assert.match(app.spoken.at(-1), /Speak your message for Dashboard/);
+  app.cleanup();
+});
+
+for (const text of ['hey so what is in front of me', 'hey so do not stop stream', 'hey so stop stream tomorrow',
+  'hey saw that message on the sign', 'I said hey sora start stream', 'hey Siri start stream']) {
+  test(`ordinary conversation and incomplete repairs remain protected: ${text}`, () => {
+    assert.equal(hasSORAWakeWord(text), false);
+  });
+}
+
+test('a complete command uses the short pause and runs once when iOS ends without a final result', async () => {
+  const app = await listening({ wakeWordRequired: true });
+  partial(app, 'Hey Soura start stream'); await flush();
+  assert.equal(app.navigation.length, 0);
+  assert.ok(app.timerDelays.includes(450));
+  app.tick(); assert.equal(app.stops, 1);
+  app.emit('end'); await flush();
+  assert.equal(app.navigation.length, 1);
+  final(app, 'Hey Soura, start stream.'); await flush();
+  assert.equal(app.navigation.length, 1);
+  app.cleanup();
+});
+
+test('a stable dashboard command still runs if native recognition never returns a final or end', async () => {
+  const app = await listening({ wakeWordRequired: true });
+  const dashboard = { ...sam, id: 'paired', nickname: '', display_name: 'Dashboard' };
+  app.flow.offer({ requests: [], contacts: [dashboard], messages: [] });
+  partial(app, 'Hey so message dash board'); await flush();
+  app.tick(); assert.ok(app.timerDelays.includes(700));
+  app.tick(); await flush(); await flush();
+  assert.match(app.spoken.at(-1), /Speak your message for Dashboard/);
+  assert.equal(app.messages.inboxCalls, 0);
+  const prompts = app.spoken.length;
+  final(app, 'Hey so message dash board'); await flush();
+  assert.equal(app.spoken.length, prompts);
+  app.cleanup();
+});
+
+test('new speech cancels a queued command completion and background speech never uses it', async () => {
+  const app = await listening({ wakeWordRequired: true });
+  partial(app, 'Hey Sora start stream'); app.tick();
+  partial(app, 'Hey Sora start stream tomorrow'); app.tick(); app.tick(); await flush();
+  assert.equal(app.navigation.length, 0);
+  partial(app, 'start stream'); app.tick(); app.emit('end'); await flush();
+  assert.equal(app.navigation.length, 0);
+  app.cleanup();
+});
+
+
+test('misheard wake words still reach message queries instead of falling through to the camera', async () => {
+  const app = await listening({ wakeWordRequired: true, questionsEnabled: false });
+  final(app, 'Hey so read my messages'); await flush(); await flush();
+  assert.equal(app.messages.inboxCalls, 1);
+  assert.equal(app.spoken.at(-1), 'You have no new messages.');
   app.cleanup();
 });

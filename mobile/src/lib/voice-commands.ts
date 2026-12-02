@@ -9,7 +9,23 @@ const ARABIC_MARKS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 // "Hey Sora", "Hé Sora", "يا سورا" and common recognizer spellings of them.
 // Repair "hey saw that" only before a full alert-request prefix, so ordinary
 // conversation containing "saw that" does not become an addressed question.
-const WAKE = /^(?:(?:hey|he|hay|hi|اي|يا|هي|هيا|هاي)\s*(?:sora|sara|sarah|sorra|saura|zora|so ra|[سص]ور[ايه]|سار[اه])|(?:hey|he|hay)\s*(?:sorta|so|saw that|saw the)(?= (?:(?:alert|notify|tell|warn) me|let me know) (?:when|if|whenever|once|on|upon)\b))(?=\s|$)/;
+const WAKE = /^(?:(?:hey|he|hay|hi|eh|اي|يا|هي|هيا|هاي)\s*(?:sora|sara|sarah|sorra|saura|soura|sura|sorah|zora|so ra|[سص]ور[ايه]|سار[اه])|(?:hey|he|hay)\s*(?:sorta|so|saw that|saw the)(?= (?:(?:alert|notify|tell|warn) me|let me know) (?:when|if|whenever|once|on|upon)\b))(?=\s|$)/;
+// Ambiguous STT words need a complete known command after them. They must never
+// open arbitrary questions or make ordinary "hey so ..." conversation a wake phrase.
+const UNCLEAR_WAKE = /^(?:hey|he|hay|hi) (?:sorta|so|saw that|saw the)(?= |$)/;
+function wakeMatch(words: string): RegExpMatchArray | null {
+  const direct = words.match(WAKE);
+  if (direct) return direct;
+  const unclear = words.match(UNCLEAR_WAKE);
+  if (!unclear) return null;
+  const body = words.slice(unclear[0].length).trim();
+  // Canonicalizing first makes calls back into parse terminate at the direct wake match.
+  const canonical = `hey sora ${body}`;
+  const dashboard = /^(?:(?:message|text|chat with|send (?:a )?(?:message|text)(?: to)?) (?:the )?(?:dashboard|dash board|dash bored)|(?:envoie un message (?:a|au)|ecris a) (?:le )?tableau de bord|(?:راسل|راسلي|احكي مع) (?:لوحه التحكم|(?:ال)?داش ?بورد))(?: please| s il te plait| من فضلك| لو سمحت)?$/;
+  const inbox = /^(?:(?:read|check|play) (?:my |the )?(?:new |unread )?messages|(?:do i have|are there)(?: any)?(?: new| unread)? messages|(?:which|what) messages (?:haven t i|have i not|didn t i) (?:replied|reply|respond|answered)(?: to)?|(?:lis|lisez|ecoute) (?:mes|les)(?: nouveaux)? messages|(?:اقرا|اقري|سمعني)(?: لي)? (?:رسايلي|رسالتي|الرسايل|رسايل)(?: الجديده)?)(?: please| s il te plait| من فضلك| لو سمحت)?$/;
+  return voiceCommand(canonical) || inbox.test(body) || isWatchQuestion(canonical) || guidedSearchAction(canonical) || dashboard.test(body) ? unclear : null;
+}
+
 const PLEASE = '(?: please| s il te plait| s il vous plait| من فضلك| لو سمحت)?';
 const at = (body: string) => new RegExp(`^(?:${body})${PLEASE}$`);
 export function normalize(transcript: string) {
@@ -27,14 +43,14 @@ export function normalize(transcript: string) {
 }
 export function parse(transcript: string) {
   const words = normalize(transcript);
-  const wake = WAKE.test(words);
-  return { wake, words: wake ? words.replace(WAKE, '').trim() : words };
+  const match = wakeMatch(words);
+  return { wake: !!match, words: match ? words.slice(match[0].length).trim() : words };
 }
-export function hasSORAWakeWord(transcript: string) { return WAKE.test(normalize(transcript)); }
+export function hasSORAWakeWord(transcript: string) { return !!wakeMatch(normalize(transcript)); }
 
 // Remove only the addressed prefix; retain punctuation, case and Arabic marks in the question.
 export function stripSORAWakeWord(transcript: string) {
-  const match = normalize(transcript).match(WAKE);
+  const match = wakeMatch(normalize(transcript));
   if (!match) return transcript.trim();
   const count = match[0].trim().split(/\s+/).length;
   const words = [...transcript.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
@@ -100,12 +116,12 @@ export function voiceCommand(transcript: string): VoiceCommand | null {
   if (at('(?:start|resume) listening|(?:commence|reprends|continue|active|demarre) (?:a |l )?(?:ecouter|ecoute)|(?:ابدا|استانف|تابع|واصل|اكمل|اعد|شغل) (?:ال)?استماع').test(words)) return 'start-listening';
   if (at('unmute(?: (?:your )?voice)?|(?:retablis|reactive|rallume|active|remets) (?:le |la )?(?:son|audio|voix)|(?:الغ|الغي|فك) (?:ال)?كتم(?: (?:ال)?صوت)?|(?:شغل|اشغل|فعل) (?:ال)?صوت').test(words)) return 'unmute';
   if (at('mute(?: (?:your )?voice)?|(?:coupe|mets|desactive|baisse) (?:le |la )?(?:son|audio|voix)(?: en sourdine)?|sourdine|silence|(?:اكتم|كتم) (?:ال)?صوت|صامت').test(words)) return 'mute';
-  if (at('turn off (?:the )?obstacle detection|(?:desactive|arrete) (?:la )?detection (?:d |des )?obstacles|(?:اوقف|عطل|الغ) (?:ال)?(?:كشف|اكتشاف) (?:ال)?عوايق').test(words)) return 'disable-obstacle-detection';
-  if (at('turn on (?:the )?obstacle detection|(?:active|reactive) (?:la )?detection (?:d |des )?obstacles|(?:شغل|اشغل|فعل) (?:ال)?(?:كشف|اكتشاف) (?:ال)?عوايق').test(words)) return 'enable-obstacle-detection';
-  if (at('pause (?:the )?stream|(?:mets|met) (?:le |la )?(?:flux|stream|direct) en pause|(?:pause|pauses) (?:le |la )?(?:flux|stream|direct)|(?:اوقف|ايقاف|علق) (?:ال)?بث موقتا').test(words)) return 'pause-stream';
-  if (at('resume (?:the )?stream|(?:reprends|reprend|reprendre|continue|relance) (?:le |la )?(?:flux|stream|direct)|(?:reprise) (?:du |le )?(?:flux|stream|direct)|(?:استانف|استئناف|تابع|واصل|اكمل) (?:ال)?بث(?: المباشر)?').test(words)) return 'resume-stream';
-  if (at('stop (?:the )?stream|(?:arrete|stoppe|termine) (?:le |la )?(?:flux|stream|direct)|(?:اوقف|وقف|ايقاف|انهي|انهاء|اغلق) (?:ال)?بث(?: المباشر)?').test(words)) return 'stop-stream';
-  if (at('start (?:the )?stream|(?:demarre|commence|lance) (?:le |la )?(?:flux|stream|direct)|(?:ابدا|ابدء|بلش)(?: (?:ال)?بث(?: المباشر)?)?|(?:اشغل|شغل) (?:ال)?بث(?: المباشر)?').test(words)) return 'start-stream';
+  if (at('(?:turn off|disable|switch off) (?:the )?obstacle detection|turn (?:the )?obstacle detection off|(?:desactive|arrete) (?:la )?detection (?:d |des )?obstacles|(?:اوقف|عطل|الغ) (?:ال)?(?:كشف|اكتشاف) (?:ال)?عوايق').test(words)) return 'disable-obstacle-detection';
+  if (at('(?:turn on|enable|switch on) (?:the )?obstacle detection|turn (?:the )?obstacle detection on|(?:active|reactive) (?:la )?detection (?:d |des )?obstacles|(?:شغل|اشغل|فعل) (?:ال)?(?:كشف|اكتشاف) (?:ال)?عوايق').test(words)) return 'enable-obstacle-detection';
+  if (at('pause (?:the |my )?(?:stream|camera|live stream)|(?:mets|met) (?:le |la )?(?:flux|stream|direct) en pause|(?:pause|pauses) (?:le |la )?(?:flux|stream|direct)|(?:اوقف|ايقاف|علق) (?:ال)?بث موقتا').test(words)) return 'pause-stream';
+  if (at('(?:resume|continue) (?:the |my )?(?:stream|camera|live stream)|(?:reprends|reprend|reprendre|continue|relance) (?:le |la )?(?:flux|stream|direct)|(?:reprise) (?:du |le )?(?:flux|stream|direct)|(?:استانف|استئناف|تابع|واصل|اكمل) (?:ال)?بث(?: المباشر)?').test(words)) return 'resume-stream';
+  if (at('(?:stop|end|close) (?:the |my )?(?:stream|camera|live stream)|(?:arrete|stoppe|termine) (?:le |la )?(?:flux|stream|direct)|(?:اوقف|وقف|ايقاف|انهي|انهاء|اغلق) (?:ال)?بث(?: المباشر)?').test(words)) return 'stop-stream';
+  if (at('(?:start|open|begin|launch) (?:the |my )?(?:stream|camera|live stream)|(?:demarre|commence|lance) (?:le |la )?(?:flux|stream|direct)|(?:ابدا|ابدء|بلش)(?: (?:ال)?بث(?: المباشر)?)?|(?:اشغل|شغل) (?:ال)?بث(?: المباشر)?').test(words)) return 'start-stream';
   return null;
 }
 

@@ -30,6 +30,8 @@ from test_auth import account, headers
     ('Hey Sarah alert me when you detect a lantern', 'a lantern'),
     ('Hey So Ra alert me when you detect a lantern', 'a lantern'),
     ('Hey Sorra alert me when you detect a lantern', 'a lantern'),
+    ('Hey Soura alert me when you detect a lantern', 'a lantern'),
+    ('Hey Sura alert me when you detect a lantern', 'a lantern'),
     ('هاي سارة نبهني عندما ترى فانوس', 'فانوس'),
     ('I heard hey saw that alert me when you detect a lantern', None),
     ('hey saw that lantern yesterday', None),

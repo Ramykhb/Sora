@@ -67,7 +67,7 @@ export function messageQuery(transcript: string): 'unread' | 'unreplied' | null 
 // when it clearly asks to send; other wording also starts questions about the camera.
 const compose = (explicit: boolean, request: string) => ({ explicit, pattern: new RegExp(`^(${request}) (.+?)${PLEASE}$`) });
 const COMPOSE = [
-  compose(true, 'send (?:a |an )?(?:new )?(?:voice )?(?:message|text) to'),
+  compose(true, 'send (?:a |an )?(?:new )?(?:voice )?(?:message|text)(?: to)?'),
   compose(false, 'chat with'),
   // "Message" and "text" also start ordinary sentences, which are not names.
   compose(false, '(?:message|text)(?! (?:you|is|on|in|of|at|for|from|about|says?|reads?|this|that|these|a|an|and|it|to)(?: |$))'),
@@ -102,13 +102,14 @@ export function composeTarget(transcript: string): ComposeTarget | null {
     const name = transcript.slice(tokens[first].start, tokens[first + count(match[2]) - 1].end);
     if (name.split(/\s+/).length > 4) return null;
     // Dashboard is the built-in account recipient, even before the first inbox poll.
-    const request = { name, explicit: explicit || DASHBOARD_NAMES.some(alias => normalize(alias) === normalize(name)) };
-    return NOT_A_NAME.test(match[2]) ? { ...request, unlikely: true as const } : request;
+    const dashboard = DASHBOARD_NAMES.some(alias => normalize(alias) === normalize(name));
+    const request = { name, explicit: explicit || dashboard };
+    return NOT_A_NAME.test(match[2]) && !dashboard ? { ...request, unlikely: true as const } : request;
   }
   return null;
 }
 
-export const DASHBOARD_NAMES = ['Dashboard', 'tableau de bord', 'داشبورد', 'لوحة التحكم'];
+export const DASHBOARD_NAMES = ['Dashboard', 'dash board', 'dash bored', 'the dashboard', 'the dash board', 'the dash bored', 'tableau de bord', 'le tableau de bord', 'داشبورد', 'داش بورد', 'الداشبورد', 'الداش بورد', 'لوحة التحكم'];
 
 export function matchContacts<T extends { nickname: string; display_name: string }>(spoken: string, contacts: T[]): T[] {
   const find = (name: string) => name ? contacts.filter(contact => {

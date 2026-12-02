@@ -704,6 +704,14 @@ export class MessageFlow {
     if (!wanted) return false;
     const { target, before } = wanted;
     this.queue = [];
+    // The same-account Dashboard channel is stable and cannot be removed like a
+    // personal contact. An already loaded recipient can start its local countdown
+    // immediately; cold starts still fetch the inbox below.
+    const paired = matchContacts(target.name, accepted(this.inbox?.contacts ?? []));
+    if (paired.length === 1 && paired[0].display_name === 'Dashboard') {
+      this.run({ kind: 'compose', contact: paired[0] });
+      return true;
+    }
     this.run(this.work(() => this.driver.inbox(), inbox => {
       this.inbox = inbox;
       const matches = matchContacts(target.name, accepted(inbox.contacts));

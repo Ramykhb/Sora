@@ -25,8 +25,8 @@ class WatchIntent:
 # Keep accepted wake spellings aligned with mobile voice-commands.ts. The observed
 # "hey saw that" transcription is repaired only before an explicit alert request.
 WAKE = (
-    r"^(?:(?:hey|he|hay|hi|hé|اي|يا|هاي|هي|هيا)\s*"
-    r"(?:sora|sara|sarah|sorra|saura|zora|sorta|so(?:\s+ra)?|[سص]ور[ايهة]|سار[اهة])"
+    r"^(?:(?:hey|he|hay|hi|hé|eh|اي|يا|هاي|هي|هيا)\s*"
+    r"(?:sora|sara|sarah|sorra|saura|soura|sura|sorah|zora|sorta|so(?:\s+ra)?|[سص]ور[ايهة]|سار[اهة])"
     r"|he\s+saw\s+the"
     r"|(?:hey|he)\s+saw\s+that(?=\s+(?:(?:alert|notify|tell|warn)\s+me|let\s+me\s+know)"
     r"\s+(?:when|if|whenever|once|on|upon)\b))[\s,،:;.!?؟]+"
