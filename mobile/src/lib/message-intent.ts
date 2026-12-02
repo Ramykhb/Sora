@@ -101,7 +101,9 @@ export function composeTarget(transcript: string): ComposeTarget | null {
     const first = wakeWords + count(match[1]);
     const name = transcript.slice(tokens[first].start, tokens[first + count(match[2]) - 1].end);
     if (name.split(/\s+/).length > 4) return null;
-    return NOT_A_NAME.test(match[2]) ? { name, explicit, unlikely: true } : { name, explicit };
+    // Dashboard is the built-in account recipient, even before the first inbox poll.
+    const request = { name, explicit: explicit || DASHBOARD_NAMES.some(alias => normalize(alias) === normalize(name)) };
+    return NOT_A_NAME.test(match[2]) ? { ...request, unlikely: true as const } : request;
   }
   return null;
 }

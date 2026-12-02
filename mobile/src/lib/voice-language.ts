@@ -150,3 +150,6 @@ const messages: Record<VoiceLanguage, Record<VoiceMessage, string>> = {
   },
 };
 export function voiceText(message: VoiceMessage, language: VoiceLanguage = voiceLanguage()) { return messages[language][message]; }
+
+// Fixed app prompts can be generated once and bundled with the mobile app.
+export function fixedVoiceTexts(language: VoiceLanguage) { return Object.entries(messages[language]); }

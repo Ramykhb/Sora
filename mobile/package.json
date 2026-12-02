@@ -50,6 +50,7 @@
     "typescript": "~6.0.3"
   },
   "scripts": {
+    "generate:speech": "node ./scripts/generate-fixed-speech.cjs",
     "postinstall": "node ./scripts/patch-expo-swift.cjs && node ./scripts/patch-speech-recognition.cjs",
     "start": "expo start",
     "reset-project": "node ./scripts/reset-project.js",

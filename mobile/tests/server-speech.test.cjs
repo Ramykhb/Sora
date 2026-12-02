@@ -10,7 +10,7 @@ const audio = JSON.stringify({ type: 'audio', data: 'UklGRg==' }) + '\n';
 const done = '{"type":"done"}\n';
 const encode = text => new TextEncoder().encode(text);
 
-function setup({ response, write, platform = 'ios', autoStart = true } = {}) {
+function setup({ response, write, platform = 'ios', autoStart = true, fixedSource } = {}) {
   const requests = [], players = [], files = [];
   const exports = {};
   let network;
@@ -22,6 +22,7 @@ function setup({ response, write, platform = 'ios', autoStart = true } = {}) {
     exports, Date, Error, AbortController, TextDecoder,
     setTimeout: (...args) => setTimeout(...args), clearTimeout: (...args) => clearTimeout(...args),
     require(name) {
+      if (name === './bundled-speech') return { fixedSpeechSource: (text, language) => fixedSource?.(text, language) };
       if (name === 'react-native') return { Platform: { OS: platform } };
       if (name === 'expo/fetch') return { fetch: async () => { throw new Error('Mock API should handle the transport'); } };
       if (name === 'expo-file-system') return { Paths: { cache: 'cache' }, File: class {
@@ -29,8 +30,8 @@ function setup({ response, write, platform = 'ios', autoStart = true } = {}) {
         async write(data, options) { this.data = data; this.encoding = options.encoding; this.exists = true; await write?.(); }
         delete() { this.deleted = true; this.exists = false; }
       } };
-      if (name === 'expo-audio') return { createAudioPlaylist() {
-        const player = { sources: [], plays: 0, destroyed: false, unsubscribed: false,
+      if (name === 'expo-audio') return { createAudioPlaylist({ sources = [] } = {}) {
+        const player = { sources: [...sources], plays: 0, destroyed: false, unsubscribed: false,
           addListener(_, callback) { this.emit = callback; return { remove: () => { this.unsubscribed = true; } }; },
           add(source) { this.sources.push(source); },
           play() { this.plays++; if (autoStart) this.emit({ playing: true }); },
@@ -186,4 +187,59 @@ test('private text asks the server to keep it away from cloud voices', async () 
   assert.equal(await pending, true);
   assert.deepEqual(JSON.parse(app.requests[0].options.body), { text: 'مرحبا', language: 'ar', provider: 'local' });
   app.speech.stop();
+});
+
+
+test('a coalesced Supertonic response larger than 256 KB still plays every valid frame', async () => {
+  const app = setup();
+  app.speech.configure(app.api);
+  const pending = app.speech.speak('Speak your message for Dashboard after the countdown.', {});
+  await flush();
+  // Real streams contain many quarter-second WAV files; HTTP need not preserve their boundaries.
+  const frame = JSON.stringify({ type: 'audio', data: 'A'.repeat(16000) }) + '\n';
+  const response = frame.repeat(25) + done;
+  assert.ok(response.length > 256000);
+  app.send(response); app.close(); await flush();
+  assert.equal(await pending, true);
+  await new Promise(setImmediate);
+  assert.equal(app.players[0].sources.length, 25);
+  app.players[0].emit({ didJustFinish: true });
+  assert.equal(app.players[0].destroyed, true);
+});
+
+test('an oversized unterminated frame is still rejected', async () => {
+  const app = setup();
+  app.speech.configure(app.api);
+  const pending = app.speech.speak('Hello', {});
+  await flush(); app.send('A'.repeat(256001)); await flush();
+  assert.equal(await pending, false);
+  assert.equal(app.players[0].sources.length, 0);
+  assert.equal(app.players[0].destroyed, true);
+});
+
+
+test('bundled prompts play offline through the audio gate and finish without any HTTP request', async () => {
+  const app = setup({ fixedSource: (text, language) => text === 'Three' && language === 'en' ? 42 : undefined });
+  let prepared = 0, completed = 0;
+  // No configured API client: fixed guidance must work from the first offline launch.
+  assert.equal(await app.speech.speak('Three', { onDone() { completed++; } }, async () => { prepared++; }, 'en'), true);
+  assert.equal(prepared, 1);
+  assert.equal(app.requests.length, 0);
+  assert.deepEqual(app.players[0].sources, [42]);
+  assert.equal(app.files.length, 0);
+  assert.equal(completed, 0);
+  app.players[0].emit({ didJustFinish: true });
+  assert.equal(completed, 1);
+  assert.equal(app.players[0].destroyed, true);
+});
+
+test('stopping a cached countdown while the audio route prepares cannot start late playback', async () => {
+  const app = setup({ fixedSource: () => 42 });
+  let ready;
+  const pending = app.speech.speak('Three', {}, () => new Promise(resolve => { ready = resolve; }), 'en');
+  await flush(); app.speech.stop(); ready(); await flush();
+  assert.equal(await pending, true);
+  assert.equal(app.players[0].plays, 0);
+  assert.equal(app.requests.length, 0);
+  assert.equal(app.players[0].destroyed, true);
 });

@@ -106,3 +106,11 @@ const messages: Record<VoiceLanguage, Record<MessageKey, string>> = {
 export function messageText(key: MessageKey, language: VoiceLanguage = voiceLanguage(), values: { name?: string; count?: number; email?: string; list?: string } = {}) {
   return messages[language][key].replace(/\{(name|count|email|list)\}/g, (_, field: keyof typeof values) => String(values[field] ?? ''));
 }
+
+// Only literal app prompts and the built-in Dashboard recipient are reusable audio.
+export function fixedMessageTexts(language: VoiceLanguage) {
+  return Object.entries(messages[language])
+    .filter(([key]) => key !== 'muted' && key !== 'sending')
+    .map(([key, text]) => [key, text.replace(/\{name\}/g, 'Dashboard')])
+    .filter(([, text]) => !/[{}]/.test(text));
+}

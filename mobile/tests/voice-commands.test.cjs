@@ -2084,3 +2084,15 @@ test('wake repair rejects alternate commands, changed questions, and playback ec
   assert.deepEqual(app.navigation, []);
   release(); app.cleanup();
 });
+
+
+test('message dashboard loads the account recipient even before the first inbox is offered', async () => {
+  const app = await listening({ wakeWordRequired: true, questionsEnabled: false });
+  const dashboard = { ...sam, id: 'paired', nickname: '', display_name: 'Dashboard' };
+  app.messages.inbox = { requests: [], contacts: [dashboard], messages: [] };
+  // Deliberately do not flow.offer: the initial inbox poll may still be pending.
+  final(app, 'Hey Sora message dashboard'); await flush(); await flush();
+  assert.equal(app.messages.inboxCalls, 1);
+  assert.match(app.spoken.at(-1), /Speak your message for Dashboard/);
+  app.cleanup();
+});
