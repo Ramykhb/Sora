@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 import math
 import re
@@ -15,9 +16,13 @@ MEMORY_WORDS = re.compile(
     re.I,
 )
 PAST_BEFORE = re.compile(
-    r"(?:\bdid\s+(?:i|we)\s+(?:see|pass|notice)|\b(?:saw|had seen|was|were)|"
+    r"(?:\bdid\s+(?:i|we|you)\s+(?:see|pass|notice|detect)|\b(?:saw|had seen|was|were)|"
     r"\b(?:ai-je|j'ai|avons-nous)\s+(?:vu|pass[ée])|رأيت|شفت)"
     r"[^?.!]{0,80}(?:\bbefore\b|\bavant\b|قبل)", re.I,
+)
+PAST_OBSERVATION = re.compile(
+    r"\b(?:when|at (?:what|which) time) did (?:you|i|we) (?:last )?(?:see|detect|spot)\b|"
+    r"\bquand\b.{0,35}\b(?:vu|détecté)\b|(?:متى|امتى).{0,40}(?:رأيت|شفت|شفتها|رصدت)", re.I,
 )
 STOP_WORDS = set("""
 what which who did do does i we you my me the a an and or of on in at to from for
@@ -47,11 +52,12 @@ def query_terms(question, timed=False):
 
 
 def resolve_scope(question, scope):
-    return ("memory" if MEMORY_WORDS.search(question) or PAST_BEFORE.search(question) else "recent") if scope == "auto" else scope
+    historical = MEMORY_WORDS.search(question) or PAST_BEFORE.search(question) or PAST_OBSERVATION.search(question)
+    return ("memory" if historical else "recent") if scope == "auto" else scope
 
 
 async def retrieve_frames(session_id, question, scope="auto", since=None, until=None, limit=None,
-                          *, target: datetime | None = None):
+                          *, target: datetime | None = None, metadata=False, object_label=None, embed_timeout=None):
     scope = resolve_scope(question, scope)
     limit = limit or settings.retrieval_top_k
     if since and until and since > until:
@@ -67,11 +73,14 @@ async def retrieve_frames(session_id, question, scope="auto", since=None, until=
         )
     warnings, query_vector = [], None
     # Current-view questions need the newest view, not a costly semantic query.
-    if scope != "recent":
+    if scope != "recent" and not metadata:
         try:
-            query_vector = await models.embed(question, query=True)
+            async with asyncio.timeout(embed_timeout):
+                query_vector = await models.embed(question, query=True)
         except BackendError as exc:
             warnings.append(exc.code)
+        except TimeoutError:
+            warnings.append("embedding_unavailable")
     async with SessionFactory() as db:
         recent = list(
             (
@@ -110,7 +119,12 @@ async def retrieve_frames(session_id, question, scope="auto", since=None, until=
                 candidates.update({str(frame.id): frame for frame in nearby.all()})
         # Include lexical matches beyond the recent window when semantic services are down.
         tokens = query_terms(question, timed=bool(since or until or target))
-        if tokens:
+        if object_label:
+            matches = await db.scalars(select(Frame).where(
+                *filters, Frame.normalized_search_text.contains(" " + object_label + " ", autoescape=True),
+            ).order_by(Frame.captured_at.desc()).limit(100))
+            candidates.update({str(f.id): f for f in matches})
+        if tokens and not metadata:
             from sqlalchemy import or_
 
             matches = await db.scalars(
@@ -153,6 +167,12 @@ async def retrieve_frames(session_id, question, scope="auto", since=None, until=
 
     if scope == "recent":
         return sorted(candidates.values(), key=lambda f: f.captured_at, reverse=True)[:1], warnings, scope
+    if metadata:
+        from app.services.frames.privacy import PRIVACY_VERSION
+
+        candidates = {key: frame for key, frame in candidates.items() if PRIVACY_VERSION in (frame.enhancements or [])
+                      and (not object_label or any(item.get("label") == object_label for item in frame.detected_objects))}
+        tokens = []
     if tokens:
         had_candidates = bool(candidates)
         candidates = {key: frame for key, frame in candidates.items()

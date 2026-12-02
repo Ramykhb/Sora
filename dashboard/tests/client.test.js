@@ -46,6 +46,38 @@ test('dashboard negotiates a receive-only WebRTC viewer and releases only its co
   assert.equal(requests.at(-1).method, 'DELETE');
 });
 
+test('viewer offers back off when the publisher has not connected', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.RTCPeerConnection = class {
+    iceGatheringState = 'complete';
+    addTransceiver() {}
+    async createOffer() { return { type: 'offer', sdp: 'offer' }; }
+    async setLocalDescription(offer) { this.localDescription = offer; }
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  };
+  let offers = 0;
+  const statuses = [];
+  const api = { async request(path) {
+    if (path.endsWith('/config')) return { ice_servers: [] };
+    offers++;
+    throw new ApiError(409, 'No publisher');
+  } };
+  const stop = subscribeVideo(api, 'phone', () => {}, status => statuses.push(status));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(offers, 1);
+    assert.match(statuses.at(-1), /Waiting for the mobile/);
+    t.mock.timers.tick(7999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(offers, 1);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(offers, 2);
+  } finally { stop(); }
+});
+
 test('session discovery survives a failed statistics request and preserves account isolation', async () => {
   const api = { request: async path => {
     if (path === '/dashboard/statistics?own_only=true') throw new TypeError('Load failed');

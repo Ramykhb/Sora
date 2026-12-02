@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 from datetime import timedelta
 from time import perf_counter
@@ -20,6 +21,7 @@ from app.services.ai.cloud_view import answer_cloud_view
 from app.services.ai.retrieval import resolve_scope, retrieve_frames
 from app.services.ai.time_query import TimeQuery, interpret_time
 from app.services.ai.live_answer import answer_overview, is_overview
+from app.services.ai import history
 from app.services.ai.safety import (
     IDENTITY_QUESTION,
     IDENTITY_REFUSAL,
@@ -33,6 +35,8 @@ from app.services.sessions import get_session
 from app.services.storage.object_store import get_image
 from app.services.frames.privacy import PRIVACY_VERSION
 from app.services.frames.processing import jpeg, vision_image_from_processed
+
+logger = logging.getLogger(__name__)
 
 TEXT_QUESTION = re.compile(
     r"\b(?:read|written|text|écrit(?:e|s|es)?|lire|texte)\b|"
@@ -103,6 +107,7 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                                              if code in ("too_dark", "too_blurry"))
             except BackendError as exc:
                 snapshot_warnings.append(exc.code)
+    retrieval_start = perf_counter()
     frames, warnings, scope = await retrieve_frames(
         session_id,
         request.question,
@@ -110,7 +115,9 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
         request.since,
         request.until,
         target=time_query.target if time_query else None,
+        embed_timeout=settings.historical_answer_timeout_seconds * .2,
     )
+    logger.info("Visual retrieval scope=%s candidates=%d elapsed_ms=%.0f", scope, len(frames), (perf_counter() - retrieval_start) * 1000)
     warnings = [*snapshot_warnings, *warnings]
     answer, uncertain, evidence = (
         STALE[language] if scope == "recent" else UNKNOWN[language],
@@ -200,7 +207,7 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                 if images:
                     visual = await asyncio.to_thread(evidence_sheet, images)
                     visual_inputs = [base64.b64encode(visual).decode()]
-                result = await models.chat(
+                messages = (
                     [
                         {
                             "role": "system",
@@ -244,9 +251,10 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                             ),
                             "images": visual_inputs,
                         },
-                    ],
-                    ModelAnswer,
+                    ]
                 )
+                async with asyncio.timeout(settings.historical_answer_timeout_seconds * .6 if scope == "memory" else None):
+                    result = await models.chat(messages, ModelAnswer)
                 allowed = {item["frame_id"] for item in context}
                 evidence = list(dict.fromkeys(x for x in result.evidence_frame_ids if x in allowed))
                 answer, uncertain = guard_answer(
@@ -262,9 +270,19 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                     language,
                     evidence,
                 )
-            except BackendError as exc:
-                warnings.append(exc.code)
-                answer = UNKNOWN[language]
+            except (BackendError, TimeoutError) as exc:
+                warnings.append(exc.code if isinstance(exc, BackendError) else "historical_model_timeout")
+                if scope == "memory":
+                    grounded = [f for f in frames if str(f.id) in {item["frame_id"] for item in context}]
+                    summary, chosen = history.summarize(grounded, language)
+                    answer = {
+                        "en": "Detailed analysis of the saved view is unavailable.",
+                        "fr": "L’analyse détaillée de la vue conservée est indisponible.",
+                        "ar": "التحليل التفصيلي للصورة المحفوظة غير متاح.",
+                    }[language] + (" " + summary if summary else "")
+                    evidence = [str(f.id) for f in chosen]
+                else:
+                    answer = UNKNOWN[language]
     return answer, uncertain, evidence, warnings
 
 
@@ -326,14 +344,19 @@ async def answer_question(session_id, request, source="text", requester_id=None)
                 place_context = dict(previous.place_context or {})
     use_cloud = not watch_request and not place_question and scope == "recent" and gemini.configured() and not IDENTITY_QUESTION.search(request.question) and (walking or not is_overview(request.question))
     cloud_answer_used = False
-    budget = (settings.places_timeout_seconds + settings.groq_timeout_seconds + 1) if place_question else (settings.gemini_deadline_seconds if use_cloud else settings.current_answer_timeout_seconds)
+    metadata = history.intent(request.question, request.timezone, timed=bool(time_query and time_query.since)
+                              ) if scope == "memory" and not watch_request else None
+    budget = (settings.places_timeout_seconds + settings.groq_timeout_seconds + 1) if place_question else (
+        settings.historical_answer_timeout_seconds if scope == "memory" else
+        settings.gemini_deadline_seconds if use_cloud else settings.current_answer_timeout_seconds
+    )
     if trip_question:
         budget += settings.routes_timeout_seconds
     try:
         # Includes snapshot processing and waiting for the model gate, not just
         # HTTP inference. Current-view questions must not wait for minutes only
         # to lose their evidence at the end.
-        async with asyncio.timeout(budget if place_question or scope == "recent" else None):
+        async with asyncio.timeout(budget):
             if watch_intent is not None:
                 answer, uncertain, evidence, warnings = await handle_watch(session, watch_intent, language, requester_id)
             elif time_query and time_query.clarification:
@@ -350,6 +373,23 @@ async def answer_question(session_id, request, source="text", requester_id=None)
                     answer, uncertain, evidence, warnings = await saved_destinations.answer_saved(request, saved, language, place_context)
             elif place_question:
                 answer, uncertain, evidence, warnings = await places.answer_nearby(request, language, place_context=place_context)
+            elif request.scope == "recent" and (historical_wording or time_query):
+                answer = {
+                    "en": "Choose Auto or Retained memory to ask about a past observation.",
+                    "fr": "Choisissez Auto ou Mémoire pour une observation passée.",
+                    "ar": "اختر الوضع التلقائي أو الذاكرة للسؤال عن ملاحظة سابقة.",
+                }[language]
+                uncertain, evidence, warnings = True, [], ["historical_evidence"]
+            elif metadata and not IDENTITY_QUESTION.search(request.question) and (
+                metadata_answer := await history.answer_metadata(
+                    session_id, effective_request, language, *metadata, target=time_query.target if time_query else None,
+                )
+            ):
+                answer, uncertain, evidence, warnings = metadata_answer
+            elif scope == "memory" and (observation := await history.watch_observation(
+                request.question, effective_request, session, requester_id, language,
+            )):
+                answer, uncertain, evidence, warnings = observation
             elif use_cloud:
                 try:
                     # Reserve time for the local fallback within the same deadline.
@@ -379,6 +419,13 @@ async def answer_question(session_id, request, source="text", requester_id=None)
             "ar": "يستغرق التحليل البصري المفصل وقتاً طويلاً؛ اسأل عن الأجسام التي تكتشفها الكاميرا.",
         }[language]
         uncertain, evidence, warnings = True, [], ["current_view_timeout"]
+        if scope == "memory":
+            answer = {
+                "en": "I couldn’t finish checking saved observations in time. Try a specific object or time.",
+                "fr": "La recherche dans les observations conservées a pris trop de temps. Essayez un objet ou une heure précise.",
+                "ar": "تعذّر إكمال مراجعة الملاحظات المحفوظة في الوقت المتاح. جرّب جسماً أو وقتاً محدداً.",
+            }[language]
+            warnings = ["historical_answer_timeout"]
         if place_question:
             answer = places.MESSAGES["places_unavailable"][("en", "fr", "ar").index(language)]
             warnings = ["places_timeout"]
@@ -439,6 +486,11 @@ async def answer_question(session_id, request, source="text", requester_id=None)
         await db.commit()
         await db.refresh(row)
     result = AnswerOut.model_validate(row)
+    logger.info("Question completed scope=%s path=%s elapsed_ms=%.0f",
+                scope, "watch_history" if "watch_history" in warnings else "metadata" if "metadata_history" in warnings else
+                "watch" if watch_request else "places" if place_question else "cloud" if cloud_answer_used else
+                "detector" if walking or finding or (scope == "recent" and is_overview(request.question)) else "model_evidence",
+                result.latency_ms)
     events.publish(
         session_id, {"type": "question_answered", "question": result.model_dump(mode="json")}
     )

@@ -45,7 +45,7 @@ async def update_frame(frame_id, **values):
             values["processing_warnings"] = list(dict.fromkeys([*frame.processing_warnings, *values["processing_warnings"]]))
         if values.get("enrichment_status") == "complete":
             resolved = {"information_check_pending", "enrichment_superseded", "enrichment_failed",
-                        "vision_unavailable", "embedding_unavailable", "embedding_stale"}
+                        "vision_unavailable", "embedding_unavailable", "embedding_stale", "enrichment_timeout"}
             values["processing_warnings"] = [warning for warning in values.get("processing_warnings", frame.processing_warnings)
                                             if warning not in resolved]
             values["enrichment_retry_at"] = None
@@ -115,35 +115,38 @@ async def enrich_frame(frame_id):
             raise BackendError("Stored processed image is unavailable", 404,
                                "processed_image_unavailable")
         try:
-            content = await asyncio.to_thread(get_image, frame.processed_object_key)
+            content = await asyncio.to_thread(get_image, frame.processed_object_key) if not caption else None
         except BackendError as exc:
             if exc.code == "image_unavailable":
                 raise BackendError("Stored processed image is unavailable", 404,
                                    "processed_image_unavailable") from exc
             raise
-        scene = await models.describe(await asyncio.to_thread(vision_image_from_processed, content))
-        if (not scene.informative or not scene.caption.strip()) and not scene.uncertain and await discard_uninformative(frame_id):
-            return
-        caption, scene_uncertain = guard_caption(scene.caption, scene.uncertain, language)
-        if caption != scene.caption:
-            warnings.append("caption_safety_filtered")
-        flags = []
-        if scene_uncertain:
-            warnings.append("scene_uncertain")
-        elif scene.central_closed_door:
-            flags.append("central_closed_door")
-    except BackendError as exc:
-        warnings.append(exc.code)
+        if content is not None:
+            async with asyncio.timeout(max(.05, settings.enrichment_budget_seconds - (perf_counter() - start))):
+                scene = await models.describe(await asyncio.to_thread(vision_image_from_processed, content))
+            if (not scene.informative or not scene.caption.strip()) and not scene.uncertain and await discard_uninformative(frame_id):
+                return
+            caption, scene_uncertain = guard_caption(scene.caption, scene.uncertain, language)
+            if caption != scene.caption:
+                warnings.append("caption_safety_filtered")
+            flags = []
+            if scene_uncertain:
+                warnings.append("scene_uncertain")
+            elif scene.central_closed_door:
+                flags.append("central_closed_door")
+    except (BackendError, TimeoutError) as exc:
+        warnings.append(exc.code if isinstance(exc, BackendError) else "enrichment_timeout")
         failed = True
     text = " ".join(
         [caption, frame.ocr_text, " ".join(obj["label"] for obj in frame.detected_objects)]
     ).strip()
-    embedding = None
-    if text:
+    embedding = frame.embedding if text == frame.search_text and frame.embedding_model == settings.embedding_model else None
+    if text and embedding is None:
         try:
-            embedding = await models.embed(text)
-        except BackendError as exc:
-            warnings.append(exc.code)
+            async with asyncio.timeout(max(.05, settings.enrichment_budget_seconds - (perf_counter() - start))):
+                embedding = await models.embed(text)
+        except (BackendError, TimeoutError) as exc:
+            warnings.append(exc.code if isinstance(exc, BackendError) else "enrichment_timeout")
             failed = True
     updated = await update_frame(
         frame_id,
@@ -177,7 +180,7 @@ async def claim_enrichment():
             frame = await db.scalar(select(Frame).where(
                 *eligible,
                 or_(
-                    and_(Frame.enrichment_status == "failed", or_(Frame.enrichment_retry_at.is_(None), Frame.enrichment_retry_at <= now())),
+                    and_(Frame.enrichment_status == "failed", Frame.enrichment_retry_at <= now()),
                     and_(Frame.enrichment_status == "skipped", Frame.enrichment_retry_at <= now()),
                 ),
             ).order_by(Frame.captured_at).limit(1).with_for_update(skip_locked=True))
@@ -205,12 +208,17 @@ async def enrichment_loop():
                 await asyncio.sleep(0.5)
                 continue
             try:
-                await enrich_frame(frame_id)
+                async with asyncio.timeout(settings.enrichment_budget_seconds + 2):
+                    await enrich_frame(frame_id)
+            except TimeoutError:
+                logger.info("Background enrichment exceeded its %.1fs budget", settings.enrichment_budget_seconds)
+                await update_frame(frame_id, enrichment_status="failed", processing_warnings=["enrichment_timeout"])
             except Exception:
                 logger.exception("Background frame enrichment failed")
                 await update_frame(
                     frame_id, enrichment_status="failed", processing_warnings=["enrichment_failed"]
                 )
+            await asyncio.sleep(settings.enrichment_interval_seconds)
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -33,7 +33,9 @@ def is_overview(question):
     return bool(re.fullmatch(
         r"(?:what (?:objects? )?(?:is|are|s|us) (?:right )?(?:in front of me|ahead of me|around me|here)|"
         r"what do you (?:see|detect)(?: (?:in front of me|around me|right now))?|"
-        r"what (?:objects (?:do you|does the camera)|does the camera|can you) (?:see|detect)|"
+        r"what (?:objects? )?(?:(?:do|can|could) you |(?:does|can) the camera |the camera )?(?:see|detect)|"
+        r"quels? objets? (?:vois tu|detectes tu|la camera detecte|peux tu detecter)|"
+        r"(?:ما|شو) (?:الاجسام|الاشياء) (?:التي تراها|التي تكتشفها الكاميرا|اللي عم تشوفها)|"
         r"what objects are (?:in front of me|around me|visible)|"
         r"describe (?:my surroundings|the (?:current )?scene|what is in front of me)|"
         r"qu (?:est ce qu il y a|y a t il) (?:devant moi|autour de moi)|"

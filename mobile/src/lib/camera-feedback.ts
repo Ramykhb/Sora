@@ -91,7 +91,8 @@ export function readingFeedback(text: string, warnings: readonly string[], langu
 const STALE_CODES = ['current_view_timeout', 'evidence_expired_during_inference', 'current_view_unavailable', 'gemini_evidence_stale'];
 const HIDDEN_CODES = new Set([...STALE_CODES, 'too_dark', 'too_blurry', 'ocr_low_contrast', 'ocr_no_text',
   'ocr_partial', 'ocr_unreadable', 'ocr_possible_crop', 'ocr_text_small', 'ocr_busy', 'ocr_unavailable',
-  'ocr_timeout', 'historical_evidence', 'task_handles_feedback', 'target_not_visible', 'scene_uncertain', 'quality_override']);
+  'ocr_timeout', 'historical_evidence', 'metadata_history', 'watch_history', 'task_handles_feedback',
+  'target_not_visible', 'scene_uncertain', 'quality_override']);
 export const technicalWarnings = (warnings: readonly string[]) => warnings.filter(code => !HIDDEN_CODES.has(code));
 
 const CONNECTION = {

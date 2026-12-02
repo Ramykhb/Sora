@@ -15,3 +15,15 @@ export async function loadDashboard(api, userId, signal) {
     warning: warnings.join(' '),
   };
 }
+
+export async function shareRefresh(inFlight, key, load) {
+  if (inFlight.has(key)) return inFlight.get(key);
+  const pending = Promise.resolve().then(load);
+  inFlight.set(key, pending);
+  try { return await pending; }
+  finally { inFlight.delete(key); }
+}
+
+export function needsHistoryRefresh(lastSync, connected, now = Date.now()) {
+  return !lastSync || now - lastSync >= (connected ? 60000 : 15000);
+}

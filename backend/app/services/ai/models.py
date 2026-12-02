@@ -1,11 +1,15 @@
 import asyncio
 import base64
 import math
+import logging
 from contextlib import asynccontextmanager
+from time import perf_counter
 import httpx
 from pydantic import BaseModel, Field
 from app.core.config import settings
 from app.core.errors import BackendError
+
+logger = logging.getLogger(__name__)
 
 
 class Scene(BaseModel):
@@ -33,6 +37,8 @@ class ModelGate:
     @asynccontextmanager
     async def slot(self, interactive=False):
         async with self.condition:
+            if len(self.waiters) >= 12:
+                raise BackendError("Visual models are busy", 503, "model_busy")
             ticket = (0 if interactive else 1, self.sequence)
             self.sequence += 1
             self.waiters.append(ticket)
@@ -57,12 +63,15 @@ class Models:
         self.gate = ModelGate()
 
     async def chat(self, messages, schema):
+        queued = perf_counter()
+        started = None
         try:
             async with (
                 asyncio.timeout(settings.model_timeout_seconds),
                 self.gate.slot(interactive=schema is ModelAnswer),
                 httpx.AsyncClient(timeout=settings.model_timeout_seconds) as client,
             ):
+                started = perf_counter()
                 response = await client.post(
                     settings.ollama_url.rstrip("/") + "/api/chat",
                     json={
@@ -82,6 +91,11 @@ class Models:
             raise BackendError(
                 "Vision model unavailable or returned invalid output", 503, "vision_unavailable"
             ) from exc
+        finally:
+            if started is not None:
+                logger.info("Vision request type=%s wait_ms=%.0f inference_ms=%.0f",
+                            "answer" if schema is ModelAnswer else "caption",
+                            (started - queued) * 1000, (perf_counter() - started) * 1000)
 
     async def describe(self, content: bytes) -> Scene:
         return await self.chat(

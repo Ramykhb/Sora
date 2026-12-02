@@ -98,9 +98,10 @@ class PaddleOCRClient:
                 raise BackendError("PaddleOCR unavailable; prepare its runtime and model files", 503,
                                    "ocr_unavailable") from exc
 
-    def recognize(self, image, languages, *, feedback=False):
+    def recognize(self, image, languages, *, feedback=False, wait=True):
         queued_at = monotonic()
-        if not self.lock.acquire(timeout=settings.ocr_timeout_seconds):
+        acquired = self.lock.acquire(timeout=settings.ocr_timeout_seconds) if wait else self.lock.acquire(blocking=False)
+        if not acquired:
             raise BackendError("OCR is busy; try again", 503, "ocr_busy")
         try:
             queue_seconds = monotonic() - queued_at

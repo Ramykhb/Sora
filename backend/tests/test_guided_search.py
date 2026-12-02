@@ -316,6 +316,56 @@ def test_cloud_redaction_uses_total_evidence_budget(monkeypatch, privacy_seconds
     asyncio.run(guide.check_cloud(sid, state, manager, (search, b"raw", start)))
     assert submissions == ([b"redacted"] if submitted else [])
     assert search.horizontal is None
+    if not submitted:
+        assert search.wire()["reason"] == "evidence_expired"
+
+
+def test_cloud_reason_changes_distinguish_service_failure_and_valid_absence(monkeypatch):
+    from app.core.errors import BackendError
+
+    owner, sid = uuid4(), uuid4()
+    manager = Streams()
+    state = manager.states[sid] = LiveState("test", latest=b"frame", latest_at=now())
+    session = SimpleNamespace(owner_id=owner, consent=True, alerts_enabled=False)
+    monkeypatch.setattr(gemini, "configured", lambda: True)
+    monkeypatch.setattr("app.services.frames.processing.prepare_image",
+                        lambda *a, **k: SimpleNamespace(processed=b"safe", quality=None))
+
+    async def active(*args, **kwargs):
+        return session
+
+    async def quota(*args, **kwargs):
+        raise BackendError("Quota reached", 503, "gemini_quota_exhausted")
+
+    async def negative(*args, **kwargs):
+        return gemini.GeminiAnswer(answer="No keys visible", uncertain=False, object_status="not_visible")
+
+    monkeypatch.setattr("app.services.sessions.get_session", active)
+
+    async def exercise():
+        guide.command(sid, session, manager, "Help me find my keys", "en")
+        search = state.guided_search
+
+        async def sample():
+            state.latest_at = now()
+            candidate = guide.cloud_candidate(sid, state, manager)
+            assert candidate
+            await guide.check_cloud(sid, state, manager, candidate)
+
+        monkeypatch.setattr(gemini, "ask_image", quota)
+        await sample()
+        assert (search.status, search.wire()["reason"]) == ("unavailable", "cloud_quota")
+        revision = search.revision
+        await sample()
+        assert search.revision == revision
+        monkeypatch.setattr(gemini, "ask_image", negative)
+        await sample()
+        assert search.status == "unavailable"
+        await sample()
+        assert search.status == "not_visible" and search.wire()["reason"] is None
+        assert search.valid_until is not None
+
+    asyncio.run(exercise())
 
 
 def test_guided_routes_and_events_are_owner_only(client):

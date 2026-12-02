@@ -17,7 +17,7 @@ function StatusPanel() {
   </section>;
 }
 export default function Overview({ onFrame }) {
-  const { frames, questions, session, api, play, stopSpeaking, setMediaError, setError } = useDashboard();
+  const { frames, questions, session, api, setError } = useDashboard();
   async function evidence(answer) {
     const id = answer.evidence_frame_ids?.[0];
     if (!id) return;
@@ -32,7 +32,7 @@ export default function Overview({ onFrame }) {
       <p className="retention-note"><span className="status-dot online" />Faces blurred in saved frames · Frames expire automatically</p>
     </section>
     <section className="panel qa-panel"><SectionHeading title="Q&A history" link="View conversation ↗" page="questions" />
-      <div className="qa-list">{questions.slice(0, 2).map(answer => <article className="qa-item" key={answer.id}><div className="qa-question"><DesignIcon name="mic" /><strong dir="auto">{answer.question}</strong><time dateTime={answer.created_at}>{new Date(answer.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div><div className="qa-answer"><DesignIcon name="answer" /><div><p dir="auto">{answer.answer}</p>{answer.uncertain && <span className="pill amber">Uncertain</span>}<div className="qa-actions"><button className="text-link" onClick={() => void play(`/sessions/${answer.session_id}/questions/${answer.id}/audio`).catch(e => setMediaError(e.message))}>Replay answer</button><span>·</span><button className="text-link" onClick={stopSpeaking}>Stop</button>{answer.evidence_frame_ids?.length > 0 && <><span>·</span><button className="text-link" onClick={() => void evidence(answer)}>View source frame ↗</button></>}</div></div></div></article>)}{!questions.length && <div className="empty"><DesignIcon name="message" /><strong>Your conversations, together</strong><p>Ask Sora on your phone or open Q&A History to ask a question.</p><a href="#questions" className="text-link">Ask Sora ↗</a></div>}</div>
+      <div className="qa-list">{questions.slice(0, 2).map(answer => <article className="qa-item" key={answer.id}><div className="qa-question"><DesignIcon name="mic" /><strong dir="auto">{answer.question}</strong><time dateTime={answer.created_at}>{new Date(answer.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div><div className="qa-answer"><DesignIcon name="answer" /><div><p dir="auto">{answer.answer}</p>{answer.uncertain && <span className="pill amber">Uncertain</span>}<div className="qa-actions">{answer.evidence_frame_ids?.length > 0 && <><span>·</span><button className="text-link" onClick={() => void evidence(answer)}>View source frame ↗</button></>}</div></div></div></article>)}{!questions.length && <div className="empty"><DesignIcon name="message" /><strong>Your conversations, together</strong><p>Ask Sora on your phone or open Q&A History to ask a question.</p><a href="#questions" className="text-link">Ask Sora ↗</a></div>}</div>
     </section></div>
   </div>;
 }

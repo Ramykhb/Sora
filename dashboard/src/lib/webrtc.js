@@ -36,7 +36,8 @@ export function subscribeVideo(api, sessionId, onStream, onStatus) {
       if (stopped || retired) return;
       retired = true; release(); onStream(null);
       onStatus(error?.status === 409 ? 'Waiting for the mobile WebRTC camera…' : error?.message || 'Video disconnected. Reconnecting…');
-      timer = setTimeout(() => void connect(), retry); retry = Math.min(10000, retry * 2);
+      const delay = error?.status === 409 ? Math.max(8000, retry) : retry;
+      timer = setTimeout(() => void connect(), delay); retry = Math.min(30000, delay * 2);
     };
     const watchdog = setTimeout(() => reconnect(new Error('Video connection timed out. Check the TURN relay.')), 30000);
     cleanup = () => { retired = true; release(); };

@@ -1,7 +1,7 @@
 import type { Language } from './api';
 
 export type SearchStatus = 'searching' | 'visible' | 'centered' | 'possible' | 'uncertain'
-  | 'multiple' | 'lost' | 'unavailable' | 'paused' | 'cancelled' | 'expired' | 'camera_ended';
+  | 'multiple' | 'lost' | 'not_visible' | 'unavailable' | 'paused' | 'cancelled' | 'expired' | 'camera_ended';
 export type SearchSide = 'left' | 'center' | 'right';
 export type GuidedSearch = {
   id: string;
@@ -28,7 +28,7 @@ export function terminalSearch(status: SearchStatus) {
 }
 
 export function evidenceStatus(status: SearchStatus) {
-  return ['visible', 'centered', 'possible', 'uncertain', 'multiple', 'lost'].includes(status);
+  return ['visible', 'centered', 'possible', 'uncertain', 'multiple', 'lost', 'not_visible'].includes(status);
 }
 
 export function freshGuidance(value: GuidedSearch, now: number) {
@@ -43,6 +43,21 @@ export function unavailableSearch(language: Language) {
     fr: 'Démarrez la caméra pour chercher. Dites « Hé Sora, démarre le flux ».',
     ar: 'شغّل البث المباشر للبحث. قل «يا سورا، شغّل البث».',
   }[language];
+}
+
+const POSITION_SPEECH = {
+  en: { left: 'On the left.', center: 'Near the center.', right: 'On the right.', centered: 'Centered.' },
+  fr: { left: 'À gauche.', center: 'Près du centre.', right: 'À droite.', centered: 'Centré.' },
+  ar: { left: 'على اليسار.', center: 'بالقرب من الوسط.', right: 'على اليمين.', centered: 'في الوسط.' },
+} as const;
+
+function spokenGuidance(value: GuidedSearch) {
+  const phrases = POSITION_SPEECH[value.language];
+  if (!value.reacquired && value.horizontal && value.vertical === 'middle') {
+    if (value.status === 'centered') return phrases.centered;
+    if (value.status === 'visible') return phrases[value.horizontal];
+  }
+  return value.message;
 }
 
 // This is a replaceable cue, not a queue. Speech and haptics are attempted
@@ -84,7 +99,7 @@ export class GuidedDelivery {
     this.seen = value.id + ':' + value.revision;
     this.last = now;
     return {
-      message: allowSpeech ? value.message : null,
+      message: allowSpeech ? spokenGuidance(value) : null,
       language: value.language,
       haptic: allowVibration ? haptic : null,
       isCurrent: (at: number) => !!this.latest && this.latest.id === value.id && this.latest.revision === value.revision

@@ -189,10 +189,12 @@ def warmup_detector():
             )
 
 
-def read_text(prepared: PreparedImage, languages: str | None = None, *, feedback=False) -> tuple[str, float]:
+def read_text(prepared: PreparedImage, languages: str | None = None, *, feedback=False, wait=True) -> tuple[str, float]:
     from app.services.frames.ocr import recognize_text
 
-    return recognize_text(prepared.image, languages, feedback=True) if feedback else recognize_text(prepared.image, languages)
+    if feedback or not wait:
+        return recognize_text(prepared.image, languages, feedback=feedback, wait=wait)
+    return recognize_text(prepared.image, languages)
 
 
 def detect_objects(image: np.ndarray) -> list[dict]:

@@ -134,11 +134,11 @@ def recognize_tesseract(image, languages=None, *, feedback=False):
     return OCRResult(best[0], best[1], warnings)
 
 
-def recognize_text(image, languages=None, *, feedback=False):
+def recognize_text(image, languages=None, *, feedback=False, wait=True):
     if settings.ocr_engine == "tesseract":
         return recognize_tesseract(image, languages, feedback=feedback)
     from app.services.frames.paddle_client import paddle_ocr
 
-    if feedback:
-        return paddle_ocr.recognize(image, languages or settings.ocr_languages, feedback=True)
+    if feedback or not wait:
+        return paddle_ocr.recognize(image, languages or settings.ocr_languages, feedback=feedback, wait=wait)
     return paddle_ocr.recognize(image, languages or settings.ocr_languages)

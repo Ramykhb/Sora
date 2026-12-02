@@ -84,7 +84,9 @@ async def ingest_bytes(
         else:
             # Reuse the fast detector's result for this exact source frame.
             try:
-                ocr_result = await asyncio.to_thread(read_text, prepared, ocr_language)
+                # An ordinary memory sample should not queue behind stop-sign or user OCR.
+                options = {"wait": False} if defer_enrichment and not force and settings.ocr_engine == "paddleocr" else {}
+                ocr_result = await asyncio.to_thread(read_text, prepared, ocr_language, **options)
                 ocr, confidence = ocr_result
                 warnings.extend(getattr(ocr_result, "warnings", ()))
             except BackendError as exc:
