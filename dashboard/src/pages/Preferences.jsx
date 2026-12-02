@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Heading } from '../components/Shared.jsx';
-import SpeechTools from '../components/SpeechTools.jsx';
 import { useAuth } from '../providers/Auth.jsx';
 import { useDashboard } from '../providers/Dashboard.jsx';
 function AdminTools() {
@@ -64,6 +63,6 @@ export default function Preferences() {
           })}>Cancel</button>}
       </div>)}
     </section>
-    <SpeechTools />{tokens.user.role === 'admin' && <AdminTools />}
+    {tokens.user.role === 'admin' && <AdminTools />}
   </>;
 }

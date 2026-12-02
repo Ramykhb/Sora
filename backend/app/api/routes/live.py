@@ -9,7 +9,9 @@ from app.core.auth import authenticate, check_ownership, current_user
 from app.core.config import settings
 from app.core.errors import BackendError
 from app.db.auth_models import User
-from app.schemas import Language, Offer
+from app.db.models import QuestionAnswer
+from app.db.session import SessionFactory
+from app.schemas import AnswerOut, Language, Offer
 from app.services.events import events
 from app.services.sessions import get_session
 from app.services.streaming.session import accept_offer, accept_viewer_offer, close_viewer, streams
@@ -35,9 +37,29 @@ async def search_session(session_id: UUID, user: User = Depends(current_user)):
 
 @router.post("/guided-search")
 async def guided_command(session_id: UUID, body: GuidedCommand, session=Depends(search_session)):
-    from app.services.streaming.guided_search import command
+    from app.services.streaming.guided_search import command, intent, text
 
-    return command(session_id, session, streams, body.command, body.language)
+    reply = command(session_id, session, streams, body.command, body.language)
+    if reply["search"] and intent(body.command)[0] == "start":
+        search = reply["search"]
+        search_id = UUID(search["id"])
+        async with SessionFactory() as db:
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+            from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+            insert = sqlite_insert if db.bind.dialect.name == "sqlite" else pg_insert
+            query = insert(QuestionAnswer).values(
+                id=search_id, session_id=session_id, question=body.command,
+                answer=text("searching", search["language"], search["target"]),
+                language=search["language"], source="guided_search", uncertain=False,
+                evidence_frame_ids=[], processing_warnings=[], expires_at=session.expires_at,
+            ).on_conflict_do_nothing(index_elements=[QuestionAnswer.id]).returning(QuestionAnswer)
+            saved = (await db.scalars(query)).one_or_none()
+            result = AnswerOut.model_validate(saved) if saved is not None else None
+            await db.commit()
+        if result is not None:
+            events.publish(session_id, {"type": "question_answered", "question": result.model_dump(mode="json")})
+    return reply
 
 
 @router.get("/guided-search")

@@ -291,7 +291,6 @@ class Streams:
         state.history_queue.put_nowait(alert)
 
     async def detect_obstacles(self, session_id, state):
-        from app.services.ai import gemini
         from app.services.streaming.guided_search import maintain
         from app.services.watch import checks
 
@@ -302,9 +301,8 @@ class Streams:
             if state.guided_search is not None:
                 maintain(session_id, state, self)
             try:
-                if gemini.obstacles_configured():
-                    async with asyncio.timeout(settings.gemini_walking_max_age_seconds):
-                        await self.check_obstacles(session_id, state)
+                async with asyncio.timeout(settings.gemini_walking_max_age_seconds):
+                    await self.check_obstacles(session_id, state)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -329,7 +327,20 @@ class Streams:
             return
         owner_id = getattr(session, "owner_id", None)
         watches = await detection_memory.pending(owner_id) if enabled(session) else []
-        if not session.alerts_enabled and not watches:
+        local = self.fresh_detected_snapshot(session_id) if watches else None
+        if local:
+            from datetime import datetime
+
+            _, observation = local
+            matched, watches = detection_memory.partition_local(watches, observation["detected_objects"])
+            if matched and events.has_subscribers(session_id):
+                notice = await detection_memory.fulfill(
+                    owner_id, session_id, matched, datetime.fromisoformat(observation["captured_at"]),
+                    datetime.fromisoformat(observation["expires_at"]), lambda: self.states.get(session_id) is state,
+                )
+                if notice:
+                    events.publish(session_id, notice)
+        if (not session.alerts_enabled and not watches) or not gemini.obstacles_configured():
             return
         snapshot = self.fresh_snapshot(session_id)
         if snapshot is None:

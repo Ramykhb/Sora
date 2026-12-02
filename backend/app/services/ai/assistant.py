@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 from datetime import timedelta
 from time import perf_counter
@@ -14,12 +15,14 @@ from app.db.models.frame import now
 from app.db.session import SessionFactory
 from app.schemas import AnswerOut
 from app.services.ai.models import ModelAnswer, models
-from app.services.ai import gemini, object_finder, places
+from app.services.ai import conversation, gemini, object_finder, places
 from app.services import detection_memory, saved_destinations
 from app.services.ai.cloud_view import answer_cloud_view
 from app.services.ai.retrieval import resolve_scope, retrieve_frames
 from app.services.ai.time_query import TimeQuery, interpret_time
 from app.services.ai.live_answer import answer_overview, is_overview
+from app.services.ai.live_ocr import COPY as OCR_COPY, answer_read_request, is_read_request
+from app.services.ai import history
 from app.services.ai.safety import (
     IDENTITY_QUESTION,
     IDENTITY_REFUSAL,
@@ -33,6 +36,8 @@ from app.services.sessions import get_session
 from app.services.storage.object_store import get_image
 from app.services.frames.privacy import PRIVACY_VERSION
 from app.services.frames.processing import jpeg, vision_image_from_processed
+
+logger = logging.getLogger(__name__)
 
 TEXT_QUESTION = re.compile(
     r"\b(?:read|written|text|écrit(?:e|s|es)?|lire|texte)\b|"
@@ -103,6 +108,7 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                                              if code in ("too_dark", "too_blurry"))
             except BackendError as exc:
                 snapshot_warnings.append(exc.code)
+    retrieval_start = perf_counter()
     frames, warnings, scope = await retrieve_frames(
         session_id,
         request.question,
@@ -110,7 +116,9 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
         request.since,
         request.until,
         target=time_query.target if time_query else None,
+        embed_timeout=settings.historical_answer_timeout_seconds * .2,
     )
+    logger.info("Visual retrieval scope=%s candidates=%d elapsed_ms=%.0f", scope, len(frames), (perf_counter() - retrieval_start) * 1000)
     warnings = [*snapshot_warnings, *warnings]
     answer, uncertain, evidence = (
         STALE[language] if scope == "recent" else UNKNOWN[language],
@@ -200,7 +208,7 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                 if images:
                     visual = await asyncio.to_thread(evidence_sheet, images)
                     visual_inputs = [base64.b64encode(visual).decode()]
-                result = await models.chat(
+                messages = (
                     [
                         {
                             "role": "system",
@@ -244,9 +252,10 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                             ),
                             "images": visual_inputs,
                         },
-                    ],
-                    ModelAnswer,
+                    ]
                 )
+                async with asyncio.timeout(settings.historical_answer_timeout_seconds * .6 if scope == "memory" else None):
+                    result = await models.chat(messages, ModelAnswer)
                 allowed = {item["frame_id"] for item in context}
                 evidence = list(dict.fromkeys(x for x in result.evidence_frame_ids if x in allowed))
                 answer, uncertain = guard_answer(
@@ -262,9 +271,19 @@ async def _answer_evidence(session_id, request, session, language, requested_sco
                     language,
                     evidence,
                 )
-            except BackendError as exc:
-                warnings.append(exc.code)
-                answer = UNKNOWN[language]
+            except (BackendError, TimeoutError) as exc:
+                warnings.append(exc.code if isinstance(exc, BackendError) else "historical_model_timeout")
+                if scope == "memory":
+                    grounded = [f for f in frames if str(f.id) in {item["frame_id"] for item in context}]
+                    summary, chosen = history.summarize(grounded, language)
+                    answer = {
+                        "en": "Detailed analysis of the saved view is unavailable.",
+                        "fr": "L’analyse détaillée de la vue conservée est indisponible.",
+                        "ar": "التحليل التفصيلي للصورة المحفوظة غير متاح.",
+                    }[language] + (" " + summary if summary else "")
+                    evidence = [str(f.id) for f in chosen]
+                else:
+                    answer = UNKNOWN[language]
     return answer, uncertain, evidence, warnings
 
 
@@ -272,8 +291,9 @@ async def answer_question(session_id, request, source="text", requester_id=None)
     start = perf_counter()
     session = await get_session(session_id)
     language = request.language or session.language
+    asked_at = now()
     time_query = None if request.since or request.until else interpret_time(
-        request.question, request.timezone, now(),
+        request.question, request.timezone, asked_at,
     )
     effective_request = request
     if time_query and time_query.since:
@@ -286,6 +306,7 @@ async def answer_question(session_id, request, source="text", requester_id=None)
     watch_intent = parse_watch(request.question)
     watch_target = detection_memory.request_target(request.question) if watch_intent is None else None
     watch_request = watch_intent is not None or watch_target is not None
+    recall = None if watch_request else conversation.intent(request.question, request.timezone, asked_at, time_query)
     candidate_finding = object_finder.query(request.question)
     candidate_walking = bool(ROUTE_QUESTION.search(request.question)) and not candidate_finding
     historical_wording = resolve_scope(request.question, "auto") == "memory"
@@ -301,7 +322,7 @@ async def answer_question(session_id, request, source="text", requester_id=None)
     scope = resolve_scope(request.question, requested_scope)
     finding = candidate_finding if scope == "recent" else None
     walking = scope == "recent" and candidate_walking
-    target = places.route_target(request.question) if not places.is_destination_reference(request.question) else None
+    target = places.route_target(request.question) if not recall and not places.is_destination_reference(request.question) else None
     saved = None
     if target and (requester_id is None or requester_id == session.owner_id):
         saved = await saved_destinations.find_destination(session.owner_id, target.nickname)
@@ -310,7 +331,7 @@ async def answer_question(session_id, request, source="text", requester_id=None)
                       and places.is_place_question(request.question)
                       and not finding
                       and not IDENTITY_QUESTION.search(request.question))
-    place_question = not watch_request and bool(place_question or saved_request)
+    place_question = not (watch_request or recall) and bool(place_question or saved_request)
     trip_question = place_question and places.is_trip_question(request.question)
     # Only place turns participate in destination memory. Empty context records
     # an unsuccessful new search so "there" never silently reuses an older place.
@@ -324,21 +345,33 @@ async def answer_question(session_id, request, source="text", requester_id=None)
             ).order_by(QuestionAnswer.created_at.desc(), QuestionAnswer.id.desc()).limit(1))
             if previous is not None:
                 place_context = dict(previous.place_context or {})
-    use_cloud = not watch_request and not place_question and scope == "recent" and gemini.configured() and not IDENTITY_QUESTION.search(request.question) and (walking or not is_overview(request.question))
+    explicit_ocr = (scope == "recent" and not (watch_request or place_question or time_query or historical_wording
+                    or request.since or request.until or walking or IDENTITY_QUESTION.search(request.question))
+                    and is_read_request(request.question))
+    use_cloud = not (recall or explicit_ocr or watch_request or place_question) and scope == "recent" and gemini.configured() and not IDENTITY_QUESTION.search(request.question) and (walking or not is_overview(request.question))
     cloud_answer_used = False
-    budget = (settings.places_timeout_seconds + settings.groq_timeout_seconds + 1) if place_question else (settings.gemini_deadline_seconds if use_cloud else settings.current_answer_timeout_seconds)
+    metadata = history.intent(request.question, request.timezone, timed=bool(time_query and time_query.since)
+                              ) if scope == "memory" and not (watch_request or recall) else None
+    budget = (settings.places_timeout_seconds + settings.groq_timeout_seconds + 1) if place_question else (
+        settings.historical_answer_timeout_seconds if scope == "memory" else
+        settings.gemini_deadline_seconds if use_cloud else settings.current_answer_timeout_seconds
+    )
     if trip_question:
         budget += settings.routes_timeout_seconds
     try:
         # Includes snapshot processing and waiting for the model gate, not just
         # HTTP inference. Current-view questions must not wait for minutes only
         # to lose their evidence at the end.
-        async with asyncio.timeout(budget if place_question or scope == "recent" else None):
+        async with asyncio.timeout(budget):
             if watch_intent is not None:
                 answer, uncertain, evidence, warnings = await handle_watch(session, watch_intent, language, requester_id)
             elif time_query and time_query.clarification:
                 answer = TIME_CLARIFICATION[time_query.clarification][language]
                 uncertain, evidence, warnings = True, [], ["time_clarification_needed"]
+            elif recall:
+                answer, uncertain, evidence, warnings = await conversation.recall(
+                    session_id, session, requester_id, effective_request, language, asked_at, time_query, *recall,
+                )
             elif watch_target is not None:
                 answer, uncertain, evidence, warnings = await detection_memory.remember(
                     session_id, watch_target, language, requester_id,
@@ -350,6 +383,25 @@ async def answer_question(session_id, request, source="text", requester_id=None)
                     answer, uncertain, evidence, warnings = await saved_destinations.answer_saved(request, saved, language, place_context)
             elif place_question:
                 answer, uncertain, evidence, warnings = await places.answer_nearby(request, language, place_context=place_context)
+            elif request.scope == "recent" and (historical_wording or time_query):
+                answer = {
+                    "en": "Choose Auto or Retained memory to ask about a past observation.",
+                    "fr": "Choisissez Auto ou Mémoire pour une observation passée.",
+                    "ar": "اختر الوضع التلقائي أو الذاكرة للسؤال عن ملاحظة سابقة.",
+                }[language]
+                uncertain, evidence, warnings = True, [], ["historical_evidence"]
+            elif metadata and not IDENTITY_QUESTION.search(request.question) and (
+                metadata_answer := await history.answer_metadata(
+                    session_id, effective_request, language, *metadata, target=time_query.target if time_query else None,
+                )
+            ):
+                answer, uncertain, evidence, warnings = metadata_answer
+            elif scope == "memory" and (observation := await history.watch_observation(
+                request.question, effective_request, session, requester_id, language,
+            )):
+                answer, uncertain, evidence, warnings = observation
+            elif explicit_ocr:
+                answer, uncertain, evidence, warnings = await answer_read_request(session_id, session, language)
             elif use_cloud:
                 try:
                     # Reserve time for the local fallback within the same deadline.
@@ -379,6 +431,16 @@ async def answer_question(session_id, request, source="text", requester_id=None)
             "ar": "يستغرق التحليل البصري المفصل وقتاً طويلاً؛ اسأل عن الأجسام التي تكتشفها الكاميرا.",
         }[language]
         uncertain, evidence, warnings = True, [], ["current_view_timeout"]
+        if explicit_ocr:
+            answer = OCR_COPY[language][-1]
+            warnings = ["explicit_ocr", "task_handles_feedback", "ocr_timeout"]
+        if scope == "memory":
+            answer = {
+                "en": "I couldn’t finish checking saved observations in time. Try a specific object or time.",
+                "fr": "La recherche dans les observations conservées a pris trop de temps. Essayez un objet ou une heure précise.",
+                "ar": "تعذّر إكمال مراجعة الملاحظات المحفوظة في الوقت المتاح. جرّب جسماً أو وقتاً محدداً.",
+            }[language]
+            warnings = ["historical_answer_timeout"]
         if place_question:
             answer = places.MESSAGES["places_unavailable"][("en", "fr", "ar").index(language)]
             warnings = ["places_timeout"]
@@ -387,6 +449,13 @@ async def answer_question(session_id, request, source="text", requester_id=None)
 
                 answer = MESSAGES["routes_unavailable"][language]
                 warnings = ["routes_timeout"]
+        if recall:
+            answer = {
+                "en": "I couldn’t finish checking this session’s conversation history. Try again.",
+                "fr": "Je n’ai pas pu terminer la consultation de l’historique de cette session. Réessayez.",
+                "ar": "تعذّر إكمال مراجعة محادثات هذه الجلسة. حاول مجدداً.",
+            }[language]
+            warnings = ["conversation_recall", "conversation_recall_timeout"]
     await get_session(session_id)
     # Revalidate after inference: expensive CPU inference must not turn an old frame
     # into an assertion about the current scene or expose already-expired evidence.
@@ -416,7 +485,7 @@ async def answer_question(session_id, request, source="text", requester_id=None)
             answer = STALE[language] if scope == "recent" else UNKNOWN[language]
             uncertain = True
             warnings.append("evidence_expired_during_inference")
-    if uncertain and not (watch_request or place_question or IDENTITY_QUESTION.search(request.question)):
+    if uncertain and not (recall or watch_request or place_question or IDENTITY_QUESTION.search(request.question)):
         if scope == "memory":
             warnings.append("historical_evidence")
         elif answer == STALE[language] and not {"current_view_timeout", "evidence_expired_during_inference"}.intersection(warnings):
@@ -428,7 +497,7 @@ async def answer_question(session_id, request, source="text", requester_id=None)
         language=language,
         uncertain=uncertain,
         evidence_frame_ids=evidence,
-        source=source,
+        source="recall" if recall else source,
         processing_warnings=list(dict.fromkeys(warnings)),
         place_context=place_context,
         latency_ms=(perf_counter() - start) * 1000,
@@ -439,6 +508,11 @@ async def answer_question(session_id, request, source="text", requester_id=None)
         await db.commit()
         await db.refresh(row)
     result = AnswerOut.model_validate(row)
+    logger.info("Question completed scope=%s path=%s elapsed_ms=%.0f",
+                scope, "conversation_recall" if recall else "explicit_ocr" if explicit_ocr else "watch_history" if "watch_history" in warnings else "metadata" if "metadata_history" in warnings else
+                "watch" if watch_request else "places" if place_question else "cloud" if cloud_answer_used else
+                "detector" if walking or finding or (scope == "recent" and is_overview(request.question)) else "model_evidence",
+                result.latency_ms)
     events.publish(
         session_id, {"type": "question_answered", "question": result.model_dump(mode="json")}
     )

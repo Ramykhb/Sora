@@ -62,7 +62,7 @@ def measure_quality(gray: np.ndarray) -> ImageQuality:
     )
 
 
-def prepare_image(content: bytes, *, max_side: int | None = None) -> PreparedImage:
+def prepare_image(content: bytes, *, max_side: int | None = None, retain_original: bool = True) -> PreparedImage:
     if not content or len(content) > settings.max_upload_mb * 1024 * 1024:
         raise BackendError("Image is empty or exceeds upload limit", 413, "upload_limit")
     try:
@@ -114,13 +114,13 @@ def prepare_image(content: bytes, *, max_side: int | None = None) -> PreparedIma
     # cannot restore facial detail. Both saved variants and downstream AI/OCR
     # receive the redacted pixels; the raw source is never persisted.
     regions = face_regions(image)
-    image = blur_regions(image, regions)
     enhanced = blur_regions(enhanced, regions)
     steps.append(PRIVACY_VERSION)
     if regions:
         steps.append("face_blur")
     return PreparedImage(
-        jpeg(image), jpeg(enhanced), enhanced, width, height, sharpness, brightness, phash, steps,
+        jpeg(blur_regions(image, regions)) if retain_original else b"",
+        jpeg(enhanced), enhanced, width, height, sharpness, brightness, phash, steps,
         quality,
     )
 
@@ -189,10 +189,12 @@ def warmup_detector():
             )
 
 
-def read_text(prepared: PreparedImage, languages: str | None = None, *, feedback=False) -> tuple[str, float]:
+def read_text(prepared: PreparedImage, languages: str | None = None, *, feedback=False, wait=True) -> tuple[str, float]:
     from app.services.frames.ocr import recognize_text
 
-    return recognize_text(prepared.image, languages, feedback=True) if feedback else recognize_text(prepared.image, languages)
+    if feedback or not wait:
+        return recognize_text(prepared.image, languages, feedback=feedback, wait=wait)
+    return recognize_text(prepared.image, languages)
 
 
 def detect_objects(image: np.ndarray) -> list[dict]:
@@ -233,12 +235,15 @@ def detect_live(content: bytes) -> tuple[int, int, list[dict]]:
     return width, height, detect_objects(image)
 
 
-def analyze_image(prepared: PreparedImage, languages: str | None = None, *, feedback=False) -> Analysis:
+def analyze_image(prepared: PreparedImage, languages: str | None = None, *, feedback=False, wait=True) -> Analysis:
     objects = detect_objects(prepared.image)
+    options = {"feedback": True} if feedback else {}
+    if not wait:
+        options["wait"] = False
     try:
-        result = read_text(prepared, languages, feedback=True) if feedback else read_text(prepared, languages)
+        result = read_text(prepared, languages, **options)
     except BackendError as exc:
-        if not feedback or not exc.code.startswith("ocr_"):
+        if (not feedback and wait) or not exc.code.startswith("ocr_"):
             raise
         return Analysis("", 0, objects, [exc.code])
     text, confidence = result

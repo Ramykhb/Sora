@@ -34,7 +34,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     # Leave CPU headroom for the API, where Supertonic synthesizes speech.
-    cpus: ${OLLAMA_CPUS:-4.0}
+    cpus: ${OLLAMA_CPUS:-2.0}
     cpu_shares: 512
     ports:
       - "127.0.0.1:11434:11434"
@@ -82,7 +82,7 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in backend/.env}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in backend/.env}
       OLLAMA_URL: http://ollama:11434
-      MODEL_THREADS: ${MODEL_THREADS:-4}
+      MODEL_THREADS: ${MODEL_THREADS:-2}
       VISION_MODEL: ${VISION_MODEL:-qwen2.5vl:3b}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
       YOLO_MODEL: /app/models/yolo11n.pt

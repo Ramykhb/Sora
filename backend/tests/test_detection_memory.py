@@ -125,7 +125,7 @@ def test_invalid_targets_are_not_saved(memory, target):
 def test_no_secondary_key_does_not_falsely_promise_an_alert(memory, monkeypatch):
     api, _, sid, owner = memory
     monkeypatch.setattr(settings, 'gemini_api_key_2', SecretStr(''))
-    result = ask(api, sid, 'alert me when you detect a car')
+    result = ask(api, sid, 'alert me when you detect a set of keys')
     assert 'gemini_not_configured' in result['processing_warnings']
     assert api.portal.call(detection_memory.pending, owner) == []
 
@@ -454,7 +454,7 @@ def test_registration_while_detection_is_off_saves_the_target_and_explains_it_is
     api, _, sid, owner = memory
     api.patch(f'/api/v1/sessions/{sid}', json={'alerts_enabled': False})
     answer = ask(api, sid, 'alert me when you detect a laptop')
-    assert 'Detection is off' in answer['answer']
+    assert 'when an eligible live camera session is available' in answer['answer']
     assert len(api.portal.call(detection_memory.pending, owner)) == 1
 
 

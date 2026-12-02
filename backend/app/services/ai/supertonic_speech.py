@@ -1,6 +1,7 @@
 """On-server Arabic, French, and English speech with Supertonic 3."""
 from collections import OrderedDict
 from functools import lru_cache
+from time import perf_counter
 from io import BytesIO
 import logging
 import os
@@ -62,11 +63,13 @@ def synthesize(text: str, language: str, owner: str = "") -> bytes:
     Audio is cached only for the owning account: a shared cache would let reply times
     reveal what someone else had asked to hear.
     """
+    started = perf_counter()
     voice, steps = settings.supertonic_voice, settings.supertonic_steps
     key = (owner, voice, steps, language, text)
     with _cache_lock:
         if owner and (cached := _cache.get(key)) is not None:
             _cache.move_to_end(key)
+            logger.info("Speech synthesis cache_hit=true elapsed_ms=%.0f", (perf_counter() - started) * 1000)
             return cached
     try:
         with _engine_lock:  # One synthesis at a time keeps CPU use predictable.
@@ -95,6 +98,7 @@ def synthesize(text: str, language: str, owner: str = "") -> bytes:
             _cache[key] = audio
             while sum(map(len, _cache.values())) > _CACHE_BYTES:
                 _cache.popitem(last=False)
+    logger.info("Speech synthesis cache_hit=false elapsed_ms=%.0f", (perf_counter() - started) * 1000)
     return audio
 
 

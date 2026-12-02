@@ -3,19 +3,12 @@ import { Heading, SearchInput, Select } from '../components/Shared.jsx';
 import QuestionComposer from '../components/QuestionComposer.jsx';
 import { useDashboard } from '../providers/Dashboard.jsx';
 function AnswerCard({ answer, onFrame }) {
-  const { api, play, stopSpeaking, setError } = useDashboard();
-  const [rating, setRating] = useState('');
-  const [notes, setNotes] = useState('');
-  const [busy, setBusy] = useState(false);
-  async function feedback(value) {
-    setBusy(true);
-    try { await api.request(`/sessions/${answer.session_id}/questions/${answer.id}/feedback`, 'POST', { rating: value, notes }); setRating(value); }
-    catch (error) { setError(error.message); } finally { setBusy(false); }
-  }
-  return <article className="conversation-card"><div className="conversation-meta"><span>{new Date(answer.created_at).toLocaleString()} · {answer.language} · {answer.source}</span><span className={`pill ${answer.uncertain ? 'amber' : ''}`}>{answer.uncertain ? 'Uncertain' : 'Answered'}</span></div><h2>{answer.question}</h2><p dir="auto">{answer.answer}</p>{answer.processing_warnings?.map(w => <div className="notice error" key={w}>{w}</div>)}
-    <div className="action-row"><button className="button" onClick={() => void play(`/sessions/${answer.session_id}/questions/${answer.id}/audio`).catch(e => setError(e.message))}>Play spoken answer</button><button className="button" onClick={stopSpeaking}>Stop audio</button></div>
+  const { api, play, stopSpeaking, playingPath, setError } = useDashboard();
+  const path = `/sessions/${answer.session_id}/questions/${answer.id}/audio`;
+  const playing = playingPath === path;
+  return <article className="conversation-card"><div className="conversation-meta"><span>{new Date(answer.created_at).toLocaleString()} · {answer.language} · {answer.source}</span><span className={`pill ${answer.uncertain ? 'amber' : ''}`}>{answer.uncertain ? 'Uncertain' : 'Answered'}</span></div><h2>{answer.question}</h2><p dir="auto">{answer.answer}</p>{answer.processing_warnings?.filter(code => !['historical_evidence', 'metadata_history', 'watch_history'].includes(code)).map(w => <div className="notice error" key={w}>{w}</div>)}
+    <div className="action-row"><button className="button" onClick={() => playing ? stopSpeaking() : void play(path).catch(e => setError(e.message))}>{playing ? 'Stop spoken answer' : 'Play spoken answer'}</button></div>
     <div className="evidence"><span>{answer.evidence_frame_ids.length} supporting images</span>{answer.evidence_frame_ids.map((id, index) => <button className="text-link" key={id} onClick={() => void api.request(`/sessions/${answer.session_id}/frames/${id}`).then(onFrame).catch(e => setError(e.message))}>View evidence {index + 1}</button>)}</div>
-    <label className="feedback-notes">Feedback notes (optional)<input value={notes} onChange={event => setNotes(event.target.value)} maxLength={2000} /></label><div className="action-row">{['correct', 'incorrect', 'unsure'].map(value => <button className={`button ${rating === value ? 'primary' : ''}`} key={value} disabled={busy} onClick={() => void feedback(value)}>{rating === value ? '✓ ' : ''}{value}</button>)}</div>
   </article>;
 }
 export default function Conversations({ onFrame }) {

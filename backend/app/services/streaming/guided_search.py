@@ -3,10 +3,13 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import asyncio
+import logging
 import math
 import re
 from uuid import UUID, uuid4
 
+import cv2
+import numpy as np
 from fastapi import HTTPException
 
 from app.core.config import settings
@@ -16,6 +19,8 @@ from app.services.ai.safety import blocked_text
 from app.services.ai.time_query import interpret_time
 from app.services.events import events
 from app.services.watch_intent import WAKE
+
+logger = logging.getLogger(__name__)
 
 START = re.compile(
     r"(?P<verb>help me (?:find|locate)|guide me to|keep looking for|"
@@ -80,6 +85,26 @@ MESSAGES = {
              "لم يعد الجسم المطابق لـ {target} ظاهراً في الكاميرا."),
     "unavailable": ("I need a fresh camera view to search.", "Il me faut une vue récente pour chercher.",
                     "يلزم توفر صورة حديثة من الكاميرا للبحث."),
+    "waiting_frame": ("Waiting for an updated camera view.", "En attente d’une image récente.",
+                      "بانتظار صورة حديثة من الكاميرا."),
+    "evidence_expired": ("The view became too old during analysis. Hold the camera steady for the next check.",
+                         "L’image est devenue trop ancienne. Tenez la caméra immobile pour la prochaine vérification.",
+                         "أصبحت الصورة قديمة أثناء التحليل. ثبّت الكاميرا حتى الفحص التالي."),
+    "camera_moved": ("The camera view changed during the check. Pause on the area you want me to search.",
+                     "La vue a changé pendant la vérification. Stabilisez la caméra sur la zone à examiner.",
+                     "تغيّرت صورة الكاميرا أثناء الفحص. ثبّت الكاميرا على المنطقة التي تريد البحث فيها."),
+    "cloud_timeout": ("Detailed search took too long. I’ll try again on the next check.",
+                      "La recherche détaillée a pris trop de temps. Je réessaierai au prochain contrôle.",
+                      "استغرق البحث التفصيلي وقتاً طويلاً. سأحاول مجدداً في الفحص التالي."),
+    "cloud_unavailable": ("Detailed object search is temporarily unavailable.",
+                          "La recherche détaillée est temporairement indisponible.",
+                          "البحث التفصيلي عن الأجسام غير متاح مؤقتاً."),
+    "cloud_quota": ("Detailed search reached its service limit. Sora will try again on the next check.",
+                    "La recherche détaillée a atteint la limite du service. Sora réessaiera au prochain contrôle.",
+                    "بلغ البحث التفصيلي حدّ الخدمة. سيحاول سورا مجدداً عند الفحص التالي."),
+    "not_visible": ("I can’t see {target} yet. Slowly scan the camera view.",
+                    "Je ne vois pas encore {target}. Balayez lentement la scène avec la caméra.",
+                    "لا يظهر {target} بعد. حرّك الكاميرا ببطء عبر المشهد."),
     "camera_ended": ("The camera stopped. The search has ended.", "La caméra s’est arrêtée. La recherche est terminée.",
                      "توقفت الكاميرا، وانتهى البحث."),
     "paused": ("Search paused.", "Recherche en pause.", "تم إيقاف البحث مؤقتاً."),
@@ -186,19 +211,21 @@ class Search:
     continuity: tuple | None = None
     reacquired: bool = False
     quality_hint: str | None = None
+    reason: str | None = None
     last_cloud: datetime | None = None
     epoch: int = 0
     updated_at: datetime = field(default_factory=now)
 
-    def update(self, status, h=None, v=None, expiry=None):
+    def update(self, status, h=None, v=None, expiry=None, *, reason=None):
         self.updated_at = now()
         if status != "uncertain":
             self.quality_hint = None
         semantic = (status, h, v)
-        if semantic != (self.status, self.horizontal, self.vertical):
+        if semantic != (self.status, self.horizontal, self.vertical) or reason != self.reason:
             self.reacquired = self.status == "lost" and status in ("visible", "centered")
             self.status, self.horizontal, self.vertical = semantic
             self.revision += 1
+        self.reason = reason
         self.valid_until = expiry
 
     def confirm(self, status, h, v, expiry):
@@ -304,6 +331,8 @@ class Search:
         code = "reacquired" if self.reacquired and self.status == "visible" else self.status
         if code == "uncertain" and self.quality_hint:
             code = self.quality_hint
+        if self.reason:
+            code = self.reason
         message = text(code, self.language, self.finding.target, position)
         if positions:
             locations = ", ".join(object_finder.position(value, "middle", self.language) for value in positions)
@@ -316,6 +345,7 @@ class Search:
             "evidence_until": self.valid_until.isoformat() if self.valid_until else None,
             "observed_at": self.sample.isoformat() if self.sample else None,
             "updated_at": self.updated_at.isoformat(), "reacquired": self.reacquired,
+            "reason": self.reason,
         }
 
 
@@ -341,13 +371,13 @@ def maintain(session_id, state, manager):
         return
     if now() >= search.deadline:
         end(session_id, state, "expired")
-    elif search.status not in ("paused", "unavailable") and (
+    elif search.status != "paused" and search.reason != "waiting_frame" and (
         manager.fresh_snapshot(session_id) is None or
         (search.finding.detector_label and manager.fresh_detected_snapshot(session_id) is None
          and now() - search.started > timedelta(seconds=settings.detection_max_age_seconds))
     ):
         search.pending, search.count = None, 0
-        search.update("unavailable")
+        search.update("unavailable", reason="waiting_frame")
         events.publish(session_id, event(search))
 
 
@@ -389,17 +419,28 @@ async def check_cloud(session_id, state, manager, candidate):
                 and search.epoch == epoch and search.status != "paused" and now() < search.deadline)
 
     session = await get_session(session_id, active=True)
-    if (not current() or session.owner_id != search.owner_id or not session.consent
-            or now() - captured > timedelta(seconds=settings.detection_max_age_seconds)):
+    if not current() or session.owner_id != search.owner_id or not session.consent:
+        return
+    if snapshot := manager.fresh_snapshot(session_id):
+        if snapshot[1] > captured:
+            content, captured = snapshot
+    if now() - captured > timedelta(seconds=settings.detection_max_age_seconds):
+        search.update("unavailable", reason="waiting_frame")
+        events.publish(session_id, event(search))
         return
     search.last_cloud = captured
-    expiry = captured + timedelta(seconds=settings.object_finder_max_age_seconds)
+    # The previous deadline was measured from capture, consuming the speech
+    # lifetime while privacy preparation and the provider were still running.
+    analysis_seconds = min(10, max(settings.object_finder_max_age_seconds, settings.gemini_http_timeout_seconds + 4))
+    deadline = min(search.deadline, captured + timedelta(seconds=analysis_seconds))
     result = None
     hint = None
+    failure = None
+    provider_started = False
 
     def prepare():
         # This evidence is transient. Redact at the resolution Gemini receives.
-        prepared = prepare_image(content, max_side=settings.gemini_image_max_side)
+        prepared = prepare_image(content, max_side=settings.gemini_image_max_side, retain_original=False)
         quality = prepared.quality
         if quality and quality.brightness < 38 and quality.shadow_fraction >= .85:
             return None, "dark"
@@ -407,22 +448,44 @@ async def check_cloud(session_id, state, manager, candidate):
 
     try:
         # Bound the whole cloud check from capture, including privacy processing.
-        remaining = (min(search.deadline, expiry) - now()).total_seconds()
-        async with asyncio.timeout(min(remaining, settings.object_finder_max_age_seconds)):
+        async with asyncio.timeout(max(0, (deadline - now()).total_seconds())):
             image, hint = await asyncio.to_thread(prepare)
-            if not current() or now() >= expiry:
+            if not current():
                 return
-            if image is not None:
+            if now() >= deadline:
+                failure = "evidence_expired"
+            elif image is not None:
+                provider_started = True
                 result = await gemini.ask_image(image, "Find " + search.finding.target, search.language, guided=True)
-    except Exception:  # A provider or redaction failure never becomes a negative observation.
-        pass
+    except TimeoutError:
+        failure = "cloud_timeout" if provider_started else "evidence_expired"
+    except Exception as exc:  # Provider or redaction failures are never negative observations.
+        failure = {"gemini_quota_exhausted": "cloud_quota", "gemini_timeout": "cloud_timeout"}.get(
+            getattr(exc, "code", None), "cloud_unavailable")
     if not current():
         return
     session = await get_session(session_id, active=True)
     if not current() or session.owner_id != search.owner_id or not session.consent:
         return
-    if now() >= expiry:
-        search.update("unavailable")
+    latest = manager.fresh_snapshot(session_id)
+    expiry = None
+    if not failure and now() >= deadline:
+        failure = "cloud_timeout" if provider_started else "evidence_expired"
+    if not failure:
+        if latest is None:
+            failure = "waiting_frame"
+        elif latest[1] > captured and not await asyncio.to_thread(same_camera_view, content, latest[0]):
+            failure = "camera_moved"
+        else:
+            expiry = min(search.deadline, latest[1] + timedelta(seconds=min(4, settings.object_finder_max_age_seconds)))
+            if expiry <= now():
+                failure = "evidence_expired"
+    if not current():
+        return
+    if failure:
+        search.pending, search.count = None, 0
+        search.update("unavailable", reason=failure)
+        logger.info("Guided search check unavailable reason=%s elapsed_ms=%.0f", failure, (now() - captured).total_seconds() * 1000)
     elif result is None or blocked_text(result.answer):
         search.quality_hint = "dark" if hint == "dark" else None
         search.confirm("uncertain", None, None, expiry)
@@ -430,7 +493,10 @@ async def check_cloud(session_id, state, manager, candidate):
         search.ambiguous = True
         search.confirm("multiple", None, None, expiry)
     elif result.object_status == "not_visible" and not result.uncertain:
-        search.missing(expiry)
+        if search.had_match:
+            search.missing(expiry)
+        else:
+            search.confirm("not_visible", None, None, expiry)
     elif result.object_status == "visible" and not result.uncertain and not search.ambiguous and (
         result.object_horizontal in ("left", "center", "right") and result.object_vertical in ("top", "middle", "bottom")
     ):
@@ -441,6 +507,21 @@ async def check_cloud(session_id, state, manager, candidate):
         search.confirm("uncertain", None, None, expiry)
     search.sample = captured
     events.publish(session_id, event(search))
+
+
+def same_camera_view(first: bytes, latest: bytes) -> bool:
+    if first == latest:
+        return True
+    # Compare locally at coarse resolution. Areas of large change prevent an
+    # old positional result even when most of the background stayed still.
+    views = [cv2.imdecode(np.frombuffer(content, dtype=np.uint8), cv2.IMREAD_REDUCED_COLOR_4)
+             for content in (first, latest)]
+    if any(view is None for view in views) or views[0].shape != views[1].shape:
+        return False
+    reduced = [cv2.resize(view, (64, 64), interpolation=cv2.INTER_AREA) for view in views]
+    difference = cv2.absdiff(*reduced).max(axis=2)
+    tile_means = difference.reshape(8, 8, 8, 8).mean(axis=(1, 3))
+    return difference.mean() <= 8 and (difference > 32).mean() <= .06 and tile_means.max() <= 22
 
 
 def command(session_id, session, manager, phrase, language):
@@ -455,10 +536,16 @@ def command(session_id, session, manager, phrase, language):
     if action is None:
         return {"search": None, "message": text("invalid", language), "language": language}
     if action == "start":
-        if state is None or manager.fresh_snapshot(session_id) is None:
+        if state is None:
             return {"search": None, "message": text("unavailable", language), "language": language}
+        if manager.fresh_snapshot(session_id) is None:
+            return {"search": None, "message": text("waiting_frame", language), "language": language}
         if finding.detector_label is None and not gemini.configured():
             return {"search": None, "message": text("unsupported", language), "language": language}
+        if (search and search.status != "paused"
+                and object_finder.normalized(search.finding.target) == object_finder.normalized(finding.target)):
+            active = search.wire()
+            return {"search": active, "message": active["message"], "language": search.language}
         duration = min(settings.guided_search_seconds, settings.guided_search_max_seconds)
         search = state.guided_search = Search(session.owner_id, finding, language, at, at + timedelta(seconds=duration))
     elif search is None:
@@ -486,7 +573,7 @@ def command(session_id, session, manager, phrase, language):
     result = wire["guided_search"]
     message = result["message"]
     if action == "status" and (search.valid_until is None or search.valid_until <= at) and search.status in (
-        "visible", "centered", "multiple", "possible", "uncertain", "lost",
+        "visible", "centered", "multiple", "possible", "uncertain", "lost", "not_visible",
     ):
         message = text("searching", search.language, search.finding.target)
     return {"search": result, "message": message, "language": search.language}

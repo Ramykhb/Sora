@@ -1426,6 +1426,18 @@ function searchCue(revision, message, status = 'visible', at = 11000, life = 200
   };
 }
 
+test('automatic position speech uses a reusable short phrase and still expires with evidence', () => {
+  const { GuidedDelivery } = require('../src/lib/guided-search.ts');
+  const delivery = new GuidedDelivery();
+  const cue = { ...searchCue(2, 'A match for my blue book is visible on the right.', 'visible', 11000, 1000),
+    horizontal: 'right', vertical: 'middle' };
+  delivery.offer(cue);
+  const speech = delivery.take(11200, true, true);
+  assert.equal(speech.message, 'On the right.');
+  assert.equal(delivery.take(13000, true, true), null);
+  assert.equal(speech.isCurrent(13000), false);
+});
+
 test('guided cues deduplicate revisions, respect vibration, and invalidate speech before playback', async () => {
   const { GuidedDelivery } = require('../src/lib/guided-search.ts');
   const delivery = new GuidedDelivery();

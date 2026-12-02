@@ -62,7 +62,7 @@ def test_fast_capture_persists_without_waiting_for_any_model(client, monkeypatch
     monkeypatch.setattr(models, "describe", forbidden)
     monkeypatch.setattr(models, "embed", forbidden)
     # A clear frame with no OCR/detections can still become useful after captioning.
-    monkeypatch.setattr(ingestion, "analyze_image", lambda *args: Analysis("", 0, []))
+    monkeypatch.setattr(ingestion, "analyze_image", lambda *args, **kwargs: Analysis("", 0, []))
     result = save_fast(api, sid)
     assert result.status == "stored"
     frame = api.get(f"/api/v1/sessions/{sid}/frames").json()[0]
@@ -322,7 +322,7 @@ def test_uninformative_provisional_frames_are_deleted_with_their_objects(client,
     from app.services.storage.object_store import get_image
 
     api, factory = client
-    monkeypatch.setattr(ingestion, "analyze_image", lambda *_: Analysis("", 0, []))
+    monkeypatch.setattr(ingestion, "analyze_image", lambda *a, **kw: Analysis("", 0, []))
     saved = save_fast(api, create(api))
     assert "information_check_pending" in saved.frame.processing_warnings
 
@@ -358,7 +358,7 @@ def test_uninformative_assessment_preserves_explicit_capture_and_ocr(client, mon
     saved = save_fast(api, str(sid))
     api.portal.call(enrich_frame, saved.frame.id)
     assert api.get(f"/api/v1/sessions/{sid}/frames/{saved.frame.id}").status_code == 200
-    monkeypatch.setattr(ingestion, "analyze_image", lambda *_: Analysis("", 0, []))
+    monkeypatch.setattr(ingestion, "analyze_image", lambda *a, **kw: Analysis("", 0, []))
     forced = api.portal.call(partial(ingest_bytes, image_bytes(), sid, force=True, defer_enrichment=True))
     api.portal.call(enrich_frame, forced.frame.id)
     assert api.get(f"/api/v1/sessions/{sid}/frames/{forced.frame.id}").status_code == 200
@@ -399,7 +399,7 @@ def test_uninformative_assessment_keeps_images_already_used_as_answer_evidence(c
     from datetime import timedelta
 
     api, factory = client
-    monkeypatch.setattr(ingestion, "analyze_image", lambda *_: Analysis("", 0, []))
+    monkeypatch.setattr(ingestion, "analyze_image", lambda *a, **kw: Analysis("", 0, []))
     saved = save_fast(api, create(api))
 
     async def cite():

@@ -71,9 +71,12 @@ class Settings(BaseSettings):
     watch_batch_size: int = Field(default=3, ge=1, le=5)
     watch_max_duration_seconds: int = Field(default=14400, ge=3600, le=86400)
     enrichment_retry_seconds: float = Field(default=30, ge=1, le=3600)
+    enrichment_interval_seconds: float = Field(default=20, ge=1, le=600)
+    enrichment_budget_seconds: float = Field(default=20, ge=1, le=120)
     retrieval_min_similarity: float = Field(default=0.45, ge=0, le=1)
     recent_evidence_seconds: int = Field(default=15, ge=1)
     current_answer_timeout_seconds: float = Field(default=8, ge=0.1, le=30)
+    historical_answer_timeout_seconds: float = Field(default=8, ge=0.1, le=25)
     retrieval_top_k: int = Field(default=3, ge=1, le=6)
     ollama_url: str = "http://localhost:11434"
     vision_model: str = "qwen2.5vl:3b"

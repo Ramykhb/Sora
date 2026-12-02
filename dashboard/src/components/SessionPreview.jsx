@@ -13,6 +13,7 @@ export default function SessionPreview() {
   const [fps, setFps] = useState(null);
   const video = useRef(null);
   const container = useRef(null);
+  const publisherReady = status?.streaming && status.source === 'webrtc';
   useEffect(() => {
     const element = video.current;
     let previous = null;
@@ -34,7 +35,7 @@ export default function SessionPreview() {
     setLive(false); setResolution('');
     setMessage('Waiting for the mobile camera');
     if (video.current) video.current.srcObject = null;
-    if (!selectedId || paused) return;
+    if (!selectedId || paused || !publisherReady) return;
     let disposed = false;
     const unsubscribe = subscribeVideo(api, selectedId, stream => {
       if (disposed) return;
@@ -45,7 +46,7 @@ export default function SessionPreview() {
       if (!stream) setLive(false);
     }, value => { if (!disposed) setMessage(value); });
     return () => { disposed = true; unsubscribe(); if (video.current) video.current.srcObject = null; };
-  }, [api, selectedId, paused]);
+  }, [api, selectedId, paused, publisherReady]);
   return <section className={`panel stream-card ${paused ? 'paused' : ''}`} ref={container} aria-label="Live stream from device">
     <div className="panel-head"><h2>Live stream from device</h2><a className="text-link" href="#live">Open live stream ↗</a></div>
     <div className="preview real-preview">

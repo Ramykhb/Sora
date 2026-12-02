@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useDashboard } from '../providers/Dashboard.jsx';
 export default function QuestionComposer() {
-  const { api, selectedId, session, refreshData, setError, stopSpeaking } = useDashboard();
+  const { api, selectedId, session, recordQuestion, setError, stopSpeaking } = useDashboard();
   const [question, setQuestion] = useState('');
-  const [scope, setScope] = useState('recent');
+  const [scope, setScope] = useState('auto');
   const [language, setLanguage] = useState(session?.language || 'en');
   const [since, setSince] = useState('');
   const [until, setUntil] = useState('');
@@ -26,8 +26,8 @@ export default function QuestionComposer() {
   }, []);
   async function receive(answer) {
     if (!mounted.current) return;
-    setQuestion(''); await refreshData();
-
+    recordQuestion(answer);
+    setQuestion('');
   }
   function bounds() {
     const result = {};
