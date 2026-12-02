@@ -76,7 +76,7 @@ def client(tmp_path, monkeypatch):
         100, 100, [{"label": "chair", "confidence": 0.9, "box": [20, 20, 80, 95]}]
     ))
     monkeypatch.setattr("app.services.ai.live_answer.detect_live", processing.detect_live)
-    monkeypatch.setattr(ingestion, "read_text", lambda *args: ("EXIT", 95))
+    monkeypatch.setattr(ingestion, "read_text", lambda *args, **kwargs: ("EXIT", 95))
     # Background enrichment is driven explicitly in its integration tests.
     async def idle_enrichment():
         await asyncio.Event().wait()
@@ -85,7 +85,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "analyze_image",
-        lambda *args: Analysis(
+        lambda *args, **kwargs: Analysis(
             "EXIT", 95, [{"label": "chair", "confidence": 0.9, "box": [20, 20, 80, 95]}]
         ),
     )

@@ -69,7 +69,7 @@ async def remember(session_id, target, language, requester_id=None):
             "fr": "Que dois-je surveiller ? Nommez un objet ou un panneau en moins de 200 caractères.",
             "ar": "ما الذي تريد مني مراقبته؟ سمّ جسماً أو علامة بأقل من 200 حرف.",
         }[language], True, [], []
-    if not gemini.obstacles_configured():
+    if not gemini.obstacles_configured() and not detector_label(target):
         return {
             "en": "Automatic detection is not configured. Set a GEMINI_API_KEY on the server first.",
             "fr": "La détection automatique n’est pas configurée. Configurez une clé GEMINI_API_KEY sur le serveur.",
@@ -106,11 +106,30 @@ async def remember(session_id, target, language, requester_id=None):
     }[language]
     if not enabled(session):
         confirmation += " " + {
-            "en": "Detection is off. Turn on Sora Watch to start checking.",
-            "fr": "La détection est désactivée. Activez Sora Watch pour lancer les vérifications.",
-            "ar": "الكشف متوقف. فعّل Sora Watch لبدء الفحص.",
+            "en": "This watch will check when an eligible live camera session is available.",
+            "fr": "La surveillance vérifiera dès qu’une session caméra compatible sera disponible.",
+            "ar": "ستعمل المراقبة عند توفر جلسة كاميرا مباشرة مناسبة.",
         }[language]
     return confirmation, False, [], []
+
+
+def detector_label(target):
+    from app.services.ai.object_finder import query
+
+    match = query("Find " + target)
+    return match.detector_label if match else None
+
+
+def partition_local(watches, objects):
+    visible = {item["label"] for item in objects if item["confidence"] >= max(.65, settings.yolo_confidence)}
+    matches, cloud = [], []
+    for watch in watches:
+        label = detector_label(watch["target"])
+        if label is None:
+            cloud.append(watch)
+        elif label in visible:
+            matches.append(watch["id"])
+    return matches, cloud
 
 
 async def pending(owner_id):

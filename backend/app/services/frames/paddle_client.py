@@ -6,7 +6,6 @@ from pathlib import Path
 import selectors
 import subprocess
 import sys
-import threading
 from time import monotonic
 from uuid import uuid4
 
@@ -15,11 +14,13 @@ import cv2
 from app.core.config import BACKEND_ROOT, settings
 from app.core.errors import BackendError
 from app.services.frames.ocr_result import OCRResult
+from app.services.frames.ocr_admission import OCRAdmission
 
 
 class PaddleOCRClient:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.admission = OCRAdmission()
+        self.lock = self.admission.lock
         self.process = None
         self.buffer = b""
         self.initialized = False
@@ -100,19 +101,34 @@ class PaddleOCRClient:
 
     def recognize(self, image, languages, *, feedback=False, wait=True):
         queued_at = monotonic()
-        acquired = self.lock.acquire(timeout=settings.ocr_timeout_seconds) if wait else self.lock.acquire(blocking=False)
-        if not acquired:
-            raise BackendError("OCR is busy; try again", 503, "ocr_busy")
+        with self.admission.slot(settings.ocr_timeout_seconds, wait=wait, explicit=feedback):
+            if not wait and not self.ready:
+                raise BackendError("OCR is not ready", 503, "ocr_unavailable")
+            return self._recognize(image, languages, feedback, queued_at)
+
+    def _recognize(self, image, languages, feedback, queued_at):
         try:
             queue_seconds = monotonic() - queued_at
+            remaining = settings.ocr_timeout_seconds - queue_seconds
+            if remaining <= 0.05:
+                raise BackendError("OCR is busy; try again", 503, "ocr_busy")
             # A replacement worker needs the same startup allowance as initial
             # API warmup. Charging model reload to a 4s inference deadline kills
             # every replacement before it can answer, creating a timeout loop.
-            self._start(monotonic() + 45)
-            deadline = monotonic() + max(0, settings.ocr_timeout_seconds - queue_seconds)
+            try:
+                self._start(monotonic() + (min(0.5, remaining) if feedback else 45))
+            except TimeoutError:
+                if feedback:
+                    # Let the child finish loading for the next request. The explicit
+                    # reader can try the bounded local fallback in the meantime.
+                    raise BackendError("OCR is still starting", 503, "ocr_unavailable") from None
+                raise
+            deadline = monotonic() + remaining
             ok, encoded = cv2.imencode(".png", image)
             if not ok:
                 raise ValueError("Cannot encode OCR image")
+            if monotonic() >= deadline:
+                raise BackendError("OCR timed out before sending the image", 503, "ocr_timeout")
             request_id = uuid4().hex
             message = {"id": request_id, "languages": languages,
                        "timeout_seconds": max(0.01, deadline - monotonic() - 0.3),
@@ -144,8 +160,6 @@ class PaddleOCRClient:
             self._stop()
             raise BackendError("PaddleOCR unavailable; check its runtime and models", 503,
                                "ocr_unavailable") from exc
-        finally:
-            self.lock.release()
 
     def _stop(self):
         if self.process:

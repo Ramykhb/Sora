@@ -17,7 +17,8 @@ from app.services.ai.models import models
 from app.services.ai.safety import guard_caption
 from app.services.events import events
 from app.services.frames.processing import Analysis, analyze_image, prepare_image, read_text, vision_image
-from app.services.frames.selection import reading_quality, rejection_reason
+from app.services.frames.reading_feedback import assess_reading, compare_reading
+from app.services.frames.selection import rejection_reason
 from app.services.sessions import create_session, get_session
 from app.services.storage.object_store import delete_image, put_image
 
@@ -46,12 +47,17 @@ async def ingest_bytes(
     emit_alerts: bool = True,
     objects_only: bool = False,
     ocr_feedback: bool = False,
+    text_only: bool = False,
 ) -> IngestResult:
     if objects_only and (not force or detected_objects is None):
         raise ValueError("Object-only evidence requires a forced snapshot with matching detections")
-    # This independent snapshot has no deduplication or caption admission state.
+    if text_only and not force:
+        raise ValueError("Text-only evidence requires a forced snapshot")
+    reading_only = text_only or (ocr_feedback and force)
+    standalone = objects_only or reading_only
+    # These independent snapshots have no deduplication or caption admission state.
     # It must not queue behind OCR of ordinary memory frames.
-    async with (nullcontext() if objects_only else session_lock(session_id)):
+    async with (nullcontext() if standalone else session_lock(session_id)):
         start = perf_counter()
         session = await get_session(session_id, active=True)
         timestamp = captured_at or now()
@@ -64,45 +70,49 @@ async def ingest_bytes(
                 "captured_at outside the retained time window", 422, "invalid_timestamp"
             )
         prepared = await asyncio.to_thread(prepare_image, content)
-        async with SessionFactory() as db:
-            previous = await db.scalar(
-                select(Frame)
-                .where(Frame.session_id == session_id, Frame.expires_at > now())
-                .order_by(Frame.captured_at.desc())
-                .limit(1)
-            )
+        previous = None
+        if not force:
+            async with SessionFactory() as db:
+                previous = await db.scalar(
+                    select(Frame)
+                    .where(Frame.session_id == session_id, Frame.expires_at > now())
+                    .order_by(Frame.captured_at.desc())
+                    .limit(1)
+                )
         reason = rejection_reason(prepared, previous.perceptual_hash if previous else None, force)
         if reason:
             events.publish(session_id, {"type": "frame_rejected", "reason": reason})
             return IngestResult(status="rejected", reason=reason)
         warnings = []
+        routine_ocr = defer_enrichment and not force
         if objects_only:
             analysis = Analysis("", 0, detected_objects)
-        elif detected_objects is None:
-            options = {"feedback": True} if ocr_feedback else {}
+        elif detected_objects is None and not reading_only:
+            options = {"feedback": True} if ocr_feedback else {"wait": False} if routine_ocr else {}
             analysis = await asyncio.to_thread(analyze_image, prepared, ocr_language, **options)
         else:
             # Reuse the fast detector's result for this exact source frame.
             try:
                 # An ordinary memory sample should not queue behind stop-sign or user OCR.
-                options = {"wait": False} if defer_enrichment and not force and settings.ocr_engine == "paddleocr" else {}
+                options = {"feedback": True} if reading_only else {"wait": False} if routine_ocr else {}
                 ocr_result = await asyncio.to_thread(read_text, prepared, ocr_language, **options)
                 ocr, confidence = ocr_result
                 warnings.extend(getattr(ocr_result, "warnings", ()))
             except BackendError as exc:
                 ocr, confidence = "", 0
                 warnings.append(exc.code)
-            analysis = Analysis(ocr, confidence, detected_objects)
+            analysis = Analysis(ocr, confidence, detected_objects or [])
         warnings.extend(analysis.warnings)
-        if ocr_feedback and not any(code in warnings for code in ("ocr_unavailable", "ocr_busy", "ocr_timeout")):
-            if not analysis.ocr_text.strip() or "ocr_partial" in warnings:
-                issue = reading_quality(prepared)
-                if issue:
-                    warnings.append(issue)
+        marker = None
+        if ocr_feedback or text_only:
+            assess_reading(prepared, analysis, warnings)
+            if text_only or captured_at is not None:
+                marker = "ocr_feedback_live" if text_only else "ocr_feedback_capture"
+                warnings.append(marker)
         caption = ""
         scene_flags = []
         scene = None
-        if not defer_enrichment and not objects_only:
+        if not defer_enrichment and not standalone:
             try:
                 scene = await models.describe(await asyncio.to_thread(vision_image, prepared))
                 caption, scene_uncertain = guard_caption(scene.caption, scene.uncertain, session.language)
@@ -126,12 +136,12 @@ async def ingest_bytes(
         if defer_enrichment and not force and not text:
             warnings.append("information_check_pending")
         embedding = None
-        if text and not defer_enrichment and not objects_only:
+        if text and not defer_enrichment and not standalone:
             try:
                 embedding = await models.embed(text)
             except BackendError as exc:
                 warnings.append(exc.code)
-        if force and (issue := rejection_reason(prepared, None)):
+        if force and not reading_only and (issue := rejection_reason(prepared, None)):
             warnings.extend(["quality_override", issue])
         await get_session(session_id, active=True)
         frame_id = uuid4()
@@ -170,14 +180,16 @@ async def ingest_bytes(
                 embedding_model=settings.embedding_model if embedding else None,
                 processing_warnings=list(dict.fromkeys(warnings)),
                 processing_ms=(perf_counter() - start) * 1000,
-                enrichment_status="skipped" if objects_only else "pending" if defer_enrichment else "complete",
+                enrichment_status="skipped" if standalone else "pending" if defer_enrichment else "complete",
                 captured_at=timestamp,
                 expires_at=min(
                     session_expiry, timestamp + timedelta(hours=settings.frame_retention_hours)
                 ),
             )
             async with SessionFactory() as db:
-                if defer_enrichment and not objects_only:
+                if marker:
+                    await compare_reading(db, frame, marker)
+                if defer_enrichment and not standalone:
                     # Keep the newest representative frames without building an
                     # unbounded caption backlog. OCR/objects remain searchable.
                     pending = list((await db.scalars(

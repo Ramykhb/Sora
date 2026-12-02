@@ -10,7 +10,9 @@ Use **Capture and read text** or choose an image in Read Text. A qualified frami
 | Uncertain text at the edge | Some text is near the edge. Part of the page may be outside the image. | Le texte est près du bord. Une partie de la page est peut-être hors du cadre. | بعض النص قريب من الحافة. قد يكون جزء من الصفحة خارج الصورة. |
 | Live assistance recovers | Live assistance has reconnected. | L’assistance en direct est reconnectée. | عاد اتصال المساعدة المباشرة. |
 
-The backend reuses pre-enhancement image quality and text regions from the selected Tesseract pass or the existing PaddleOCR pass. Only explicit Read Text uploads request geometry analysis. The existing processing warnings carry the results, and no new images or OCR geometry records are stored. OCR sees the face-redacted image, and the extracted text is treated as content.
+Explicit Read Text uploads and live text questions reuse pre-enhancement image quality, OCR confidence, and text regions from the selected Tesseract or PaddleOCR pass. Both use the face-redacted image. Framing advice requires credible text regions. A request that times out gets retry feedback. Explicit text reading skips scene inference. The existing processing warnings carry the results, and no new images or OCR geometry records are stored for feedback.
+
+When the user reads again or takes a new camera capture, Sora compares the result with recent explicit reads in the same session and capture mode. Repeated issues keep their visual hint and suppress repeat spoken instructions. A newer view with reliably readable text can trigger a single recovery announcement. An old gallery image or another OCR pass on the same live frame cannot confirm recovery.
 
 Live questions use structured stale-evidence and quality signals before considering compatibility hints in answer text. Ground visibility advice is relevant to walking assessments. Historical answers describe unavailable or insufficient saved evidence without asking the user to move the camera. Guided Search uses its existing confirmed state and can explain why a blurry cloud-assisted view is hard to verify. Sora Watch keeps its independent durable notices.
 

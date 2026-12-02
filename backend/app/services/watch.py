@@ -27,9 +27,12 @@ MESSAGES = {
     "clarify": ("Name the target and a visible condition, such as a display reading END.",
                 "Nommez la cible et une condition visible, comme un écran affichant END.",
                 "سمّ الهدف والحالة المرئية، مثل ظهور END على الشاشة."),
-    "registered": ("Watch saved for {target}. It needs a fresh camera view with Sora Watch enabled.",
-                   "Surveillance enregistrée pour {target}. Il faut une vue récente et activer Sora Watch.",
-                   "تم حفظ مراقبة {target}. يلزم تشغيل Sora Watch وتوفير صورة حديثة من الكاميرا."),
+    "registered": ("Watch saved for {target}. It checks when a live camera view is available.",
+                   "Surveillance enregistrée pour {target}. Elle fonctionne avec une vue caméra en direct.",
+                   "تم حفظ مراقبة {target}. يبدأ الفحص عند توفر صورة مباشرة من الكاميرا."),
+    "active_camera_required": ("Start a live camera session to create a watch.",
+                               "Démarrez une session caméra en direct pour créer une surveillance.",
+                               "ابدأ جلسة كاميرا مباشرة لإنشاء مراقبة."),
     "missing": ("The watch could not see {target}.", "La cible {target} n’était pas visible.",
                 "لم يظهر الهدف {target} في الكاميرا."),
     "uncertain": ("The watch could not verify {target}.", "La surveillance n’a pas pu vérifier {target}.",
@@ -146,6 +149,8 @@ async def handle(session, intent, language, requester_id):
     at = now()
     if key == "clarify" or len(target) > 200:
         return message("clarify", language), True, [], ["watch_clarification"]
+    if key == "create" and (getattr(session, "status", None) != "active" or not getattr(session, "consent", False)):
+        return message("active_camera_required", language), True, [], ["watch_camera_required"]
     if key == "create" and intent.mode != "motion" and not gemini.obstacles_configured():
         return message("unconfigured", language), True, [], ["gemini_not_configured"]
     async with SessionFactory() as db:

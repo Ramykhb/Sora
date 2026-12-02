@@ -9,6 +9,9 @@ import pytesseract
 from app.core.config import settings
 from app.core.errors import BackendError
 from app.services.frames.ocr_result import OCRResult, text_geometry
+from app.services.frames.ocr_admission import OCRAdmission
+
+_tesseract = OCRAdmission()
 
 
 def transcription(data):
@@ -64,28 +67,29 @@ def without_rules(gray):
 
 def _reading_warnings(data, width, height, text):
     boxes = []
-    weak = 0
+    weak_boxes = []
     for i, word in enumerate(data["text"]):
         confidence = float(data["conf"][i])
         if sum(char.isalnum() for char in word) < 2 or confidence < 35:
             continue
-        if confidence < settings.ocr_min_word_confidence:
-            weak += 1
-        if len(boxes) == 64:
+        if len(boxes) + len(weak_boxes) >= 64:
             break
         x, y, w, h = (int(data[k][i]) for k in ("left", "top", "width", "height"))
         if w > 0 and h > 0:
-            boxes.append((x, y, x + w, y + h))
+            target = boxes if confidence >= settings.ocr_min_word_confidence else weak_boxes
+            target.append((x, y, x + w, y + h))
     if not text:
-        return ["ocr_unreadable", *text_geometry(boxes, width, height)] if boxes else ["ocr_no_text"]
-    return [*(["ocr_partial"] if weak >= 2 and weak * 2 >= len(boxes) else []),
+        # A solitary weak glyph can come from a shadow or background texture.
+        evidence = boxes or (weak_boxes if len(weak_boxes) >= 2 else [])
+        return ["ocr_unreadable", *text_geometry(evidence, width, height)] if evidence else ["ocr_no_text"]
+    return [*(["ocr_partial"] if len(weak_boxes) >= max(2, len(boxes)) else []),
             *text_geometry(boxes, width, height)]
 
 
-def recognize_tesseract(image, languages=None, *, feedback=False):
+def recognize_tesseract(image, languages=None, *, feedback=False, timeout=None):
     started = perf_counter()
     gray = ocr_image(image)
-    budget = settings.ocr_timeout_seconds
+    budget = settings.ocr_timeout_seconds if timeout is None else timeout
     best = ("", 0.0, 0.0)
     best_data = None
     timed_out = False
@@ -136,9 +140,26 @@ def recognize_tesseract(image, languages=None, *, feedback=False):
 
 def recognize_text(image, languages=None, *, feedback=False, wait=True):
     if settings.ocr_engine == "tesseract":
-        return recognize_tesseract(image, languages, feedback=feedback)
+        started = perf_counter()
+        with _tesseract.slot(settings.ocr_timeout_seconds, wait=wait, explicit=feedback):
+            remaining = settings.ocr_timeout_seconds - (perf_counter() - started)
+            return recognize_tesseract(image, languages, feedback=feedback, timeout=remaining)
     from app.services.frames.paddle_client import paddle_ocr
 
-    if feedback or not wait:
-        return paddle_ocr.recognize(image, languages or settings.ocr_languages, feedback=feedback, wait=wait)
+    if feedback:
+        try:
+            return paddle_ocr.recognize(image, languages or settings.ocr_languages, feedback=True, wait=wait)
+        except BackendError as paddle_error:
+            if paddle_error.code not in ("ocr_busy", "ocr_timeout", "ocr_unavailable"):
+                raise
+            try:
+                with _tesseract.slot(0, wait=False, explicit=True):
+                    fallback = recognize_tesseract(image, languages, feedback=True, timeout=1.5)
+            except BackendError:
+                raise paddle_error from None
+            if fallback[0]:
+                return OCRResult(*fallback, [*fallback.warnings, "ocr_local_fallback"])
+            return fallback
+    if not wait:
+        return paddle_ocr.recognize(image, languages or settings.ocr_languages, wait=False)
     return paddle_ocr.recognize(image, languages or settings.ocr_languages)

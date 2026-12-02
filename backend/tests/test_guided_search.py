@@ -176,8 +176,8 @@ def test_cloud_checks_exact_target_and_discards_cancelled_work(monkeypatch):
     session = SimpleNamespace(owner_id=owner, consent=True)
     published = []
     monkeypatch.setattr(events, "publish", lambda _, event: published.append(event))
-    def prepare(image, *, max_side):
-        assert image == b"raw" and max_side == settings.gemini_image_max_side
+    def prepare(image, *, max_side, retain_original):
+        assert image == b"raw" and max_side == settings.gemini_image_max_side and not retain_original
         return SimpleNamespace(processed=b"redacted", quality=None)
 
     monkeypatch.setattr("app.services.frames.processing.prepare_image", prepare)
@@ -286,7 +286,7 @@ def test_cloud_search_shares_one_watch_slot(monkeypatch):
     assert calls == ["watch", "search", "watch", "search"]
 
 
-@pytest.mark.parametrize("privacy_seconds,submitted", [(3, True), (7, False)])
+@pytest.mark.parametrize("privacy_seconds,submitted", [(3, True), (11, False)])
 def test_cloud_redaction_uses_total_evidence_budget(monkeypatch, privacy_seconds, submitted):
     start = now()
     clock = [start]
@@ -296,7 +296,7 @@ def test_cloud_redaction_uses_total_evidence_budget(monkeypatch, privacy_seconds
     state = manager.states[sid] = LiveState("test", guided_search=search)
     submissions = []
 
-    def prepare(_, *, max_side):
+    def prepare(_, *, max_side, retain_original):
         clock[0] += timedelta(seconds=privacy_seconds)
         return SimpleNamespace(processed=b"redacted", quality=None)
 
@@ -318,6 +318,51 @@ def test_cloud_redaction_uses_total_evidence_budget(monkeypatch, privacy_seconds
     assert search.horizontal is None
     if not submitted:
         assert search.wire()["reason"] == "evidence_expired"
+
+
+@pytest.mark.parametrize("view,expected", [("same", "visible"), ("moved", "camera_moved"),
+                                           ("lost", "waiting_frame"), ("timeout", "cloud_timeout")])
+def test_delayed_cloud_result_requires_a_fresh_unchanged_view(monkeypatch, view, expected):
+    import cv2
+    import numpy as np
+
+    start = now()
+    clock = [start]
+    sid, owner = uuid4(), uuid4()
+    manager = Streams()
+    search = guide.Search(owner, object_finder.query("Find my keys"), "en", start, start + timedelta(seconds=120))
+    search.pending, search.count = ("visible", "right", "middle"), 1
+    frame = cv2.imencode(".jpg", np.full((256, 256, 3), 100, np.uint8))[1].tobytes()
+    changed = cv2.imencode(".jpg", np.full((256, 256, 3), 180, np.uint8))[1].tobytes()
+    state = manager.states[sid] = LiveState("test", latest=frame, latest_at=start, guided_search=search)
+    monkeypatch.setattr(guide, "now", lambda: clock[0])
+    monkeypatch.setattr("app.services.streaming.session.now", lambda: clock[0])
+    monkeypatch.setattr(settings, "gemini_http_timeout_seconds", 4)
+    monkeypatch.setattr(settings, "object_finder_max_age_seconds", 6)
+    monkeypatch.setattr("app.services.frames.processing.prepare_image", lambda *a, **k: SimpleNamespace(processed=b"safe", quality=None))
+
+    async def active(*args, **kwargs):
+        return SimpleNamespace(owner_id=owner, consent=True)
+
+    async def ask(*args, **kwargs):
+        clock[0] += timedelta(seconds=7)
+        if view != "lost":
+            state.latest_at = clock[0]
+            state.latest = changed if view == "moved" else frame
+        if view == "timeout":
+            raise TimeoutError
+        return gemini.GeminiAnswer(answer="Match on the right", uncertain=False, object_status="visible",
+                                   object_horizontal="right", object_vertical="middle")
+
+    monkeypatch.setattr("app.services.sessions.get_session", active)
+    monkeypatch.setattr(gemini, "ask_image", ask)
+    asyncio.run(guide.check_cloud(sid, state, manager, (search, frame, start)))
+    assert (search.reason or search.status) == expected
+    if view == "same":
+        assert search.horizontal == "right" and search.sample == start
+        assert search.valid_until == clock[0] + timedelta(seconds=4)
+    else:
+        assert search.horizontal is None and search.valid_until is None
 
 
 def test_cloud_reason_changes_distinguish_service_failure_and_valid_absence(monkeypatch):
@@ -388,6 +433,10 @@ def test_guided_routes_and_events_are_owner_only(client):
             start = api.post(route, headers=auth, json=body).json()["search"]
             assert start["mode"] == "local" and start["status"] == "searching"
             assert user.receive_json()["guided_search"]["id"] == start["id"]
+            assert user.receive_json()["question"]["id"] == start["id"]
+            assert admin.receive_json()["question"]["id"] == start["id"]
+            retry = api.post(route, headers=auth, json=body).json()["search"]
+            assert retry["id"] == start["id"]
             assert api.get(route, headers=auth).json()["search"]["id"] == start["id"]
             api.portal.call(events.publish, sid, guide.event(state.guided_search, {"type": "observation"}))
             assert admin.receive_json() == {"type": "observation"}
@@ -395,5 +444,9 @@ def test_guided_routes_and_events_are_owner_only(client):
             stop = api.post(route, headers=auth, json={"command": "Stop searching"}).json()["search"]
             assert stop["status"] == "cancelled"
             assert api.get(route, headers=auth).json() == {"search": None}
+            history = api.get(f"/api/v1/sessions/{sid}/questions", headers=auth).json()
+            assert [(turn["question"], turn["answer"], turn["evidence_frame_ids"]) for turn in history] == [
+                ("Help me find a laptop", "Searching for a laptop.", []),
+            ]
     finally:
         api.portal.call(streams.stop, sid)

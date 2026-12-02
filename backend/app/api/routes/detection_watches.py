@@ -44,7 +44,14 @@ async def command(body: WatchCommand, user: User = Depends(current_user)):
     intent = parse_watch(body.command)
     if intent is None:
         raise HTTPException(422, "Use an explicit visual monitoring command")
-    answer, uncertain, _, warnings = await handle(SimpleNamespace(owner_id=user.id), intent, body.language, user.id)
+    session = SimpleNamespace(owner_id=user.id)
+    if intent.action == "create":
+        async with SessionFactory() as db:
+            session = await db.scalar(select(CaptureSession).where(
+                CaptureSession.owner_id == user.id, CaptureSession.status == "active",
+                CaptureSession.consent.is_(True), CaptureSession.expires_at > now(),
+            ).order_by(CaptureSession.created_at.desc()).limit(1)) or session
+    answer, uncertain, _, warnings = await handle(session, intent, body.language, user.id)
     return {"answer": answer, "uncertain": uncertain, "warnings": warnings}
 
 

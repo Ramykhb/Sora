@@ -129,6 +129,25 @@ def test_cold_model_startup_is_separate_from_frame_deadline(monkeypatch):
         client.close()
 
 
+def test_explicit_cold_start_returns_promptly_and_keeps_loading_worker(monkeypatch):
+    processes = fake_workers(monkeypatch, ["import time; time.sleep(0.35)\n" + WORKER.replace("SLEEP", "pass")])
+    monkeypatch.setattr(settings, "ocr_timeout_seconds", 0.2)
+    client = paddle_client.PaddleOCRClient()
+    image = np.zeros((32, 32, 3), np.uint8)
+    try:
+        with pytest.raises(BackendError) as unavailable:
+            client.recognize(image, "eng", wait=False)
+        assert unavailable.value.code == "ocr_unavailable" and processes == []
+        started = monotonic()
+        with pytest.raises(BackendError) as explicit:
+            client.recognize(image, "eng", feedback=True)
+        assert explicit.value.code == "ocr_unavailable" and monotonic() - started < 1
+        assert len(processes) == 1 and processes[0].poll() is None
+        assert client.recognize(image, "eng") == ("EXIT 123", 99) and len(processes) == 1
+    finally:
+        client.close()
+
+
 def test_budget_exhaustion_without_text_does_not_discard_warm_models(monkeypatch):
     script = WORKER.replace("SLEEP", "pass").replace(
         "'text': 'EXIT 123',", "'text': '' if request['languages'] == 'ara' else 'EXIT 123', 'partial': request['languages'] == 'ara',")
